@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+.gradle/
+**/build/
+local.properties
+*.user
+*.pfx
+__pycache__/
+.idea/
+.vs/
+out/

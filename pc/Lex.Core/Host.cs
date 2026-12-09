@@ -1,0 +1,231 @@
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json.Nodes;
+
+namespace Lex.Core;
+
+public sealed class Host(X509Certificate2 certificate, Store store, IDesktop desktop)
+{
+    private sealed record Session(string Key, Route Route, string Id, CancellationTokenSource Life);
+    private readonly object gate = new();
+    private Session? current;
+    private DateTime pairingUntil;
+    private readonly SemaphoreSlim pairPrompt = new(1);
+    private readonly SemaphoreSlim fileLanes = new(5), screenLanes = new(1);
+    private readonly HashSet<CancellationTokenSource> transfers = [];
+    private readonly FileExchange files = new(store, desktop);
+    public string Pin { get; } = Wire.Pin(certificate);
+    public string? ActiveKey { get { lock (gate) return current?.Key; } }
+    public string Connection
+    {
+        get { lock (gate) return current is { } s ? $"{Find(s.Key)?.Name} · {s.Route}" : "Disconnected"; }
+    }
+
+    public void Pairing(bool open) { lock (gate) pairingUntil = open ? DateTime.UtcNow.AddMinutes(2) : DateTime.MinValue; }
+    private bool PairingOpen { get { lock (gate) return DateTime.UtcNow < pairingUntil; } }
+    private Peer? Find(string key) => store.Snapshot.Peers.FirstOrDefault(p => p.Key == key);
+
+    public void SetAccess(string key, Access access, bool internet)
+    {
+        lock (gate)
+        {
+            var old = Find(key) ?? throw new InvalidOperationException("Unknown phone");
+            store.Change(s => s with { Peers = s.Peers.Select(p => p.Key == key ? p with { Access = access, Internet = internet } : p).ToArray() });
+            if (current?.Key == key && ((old.Access & ~access) != 0 || (current.Route != Route.Local && !internet)))
+                End(current);
+        }
+    }
+
+    public void Revoke(string key)
+    {
+        lock (gate)
+        {
+            store.Change(s => s with { Peers = s.Peers.Where(p => p.Key != key).ToArray(), Offers = s.Offers.Where(o => o.Key != key).ToArray() });
+            if (current?.Key == key) End(current);
+        }
+    }
+
+    public void Disconnect() { lock (gate) if (current is not null) End(current); }
+    public void PauseTransfers() { lock (gate) foreach (var transfer in transfers) transfer.Cancel(); }
+
+    private void End(Session session)
+    {
+        lock (gate)
+        {
+            if (current != session) return;
+            session.Life.Cancel();
+            try { desktop.Release(); }
+            finally { current = null; desktop.Status("Disconnected"); }
+        }
+    }
+
+    private Peer Require(Session session, Access access)
+    {
+        lock (gate)
+        {
+            var p = Find(session.Key);
+            if (session != current || p is null || (session.Route != Route.Local && !p.Internet) || (p.Access & access) != access)
+                throw new UnauthorizedAccessException("Permission denied by the PC");
+            return p;
+        }
+    }
+
+    private object Profile(Session session)
+    {
+        var p = Require(session, Access.None);
+        var cfg = store.Snapshot;
+        var offers = p.Access.HasFlag(Access.Files) ? cfg.Offers.Where(o => o.Key == p.Key).Take(64)
+            .Select(o => new { id = Wire.Hash(Path.GetFullPath(o.Path)), name = Path.GetFileName(o.Path), o.Delivery }).ToArray() : [];
+        return new { op = "status", session = session.Id, pc = Environment.MachineName, route = session.Route.ToString(),
+            permissions = (int)p.Access, direct = p.Internet ? cfg.Direct : "", relay = p.Internet ? cfg.Relay : "",
+            ticket = p.Internet && cfg.Relay.Length > 0 ? cfg.RelayRoute : "", offers };
+    }
+
+    public async Task Serve(Stream transport, Route route, CancellationToken stopping)
+    {
+        using var tls = new SslStream(transport);
+        using var setup = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        setup.CancelAfter(TimeSpan.FromSeconds(10));
+        Session? owned = null;
+        try
+        {
+            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
+                ServerCertificate = certificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+            }, setup.Token);
+            var nonce = Wire.Token();
+            await tls.Send(new { op = "hello", v = 1, nonce, pc = Environment.MachineName }, setup.Token);
+            var req = await tls.Read(setup.Token);
+            Wire.Verify(req, Pin, nonce);
+            var key = req.Str("key");
+            if (req.Str("op") == "pair")
+            {
+                if (route != Route.Local || !PairingOpen || !await pairPrompt.WaitAsync(0, setup.Token))
+                    throw new UnauthorizedAccessException("Open Pair a phone on the PC");
+                try
+                {
+                    setup.CancelAfter(TimeSpan.FromSeconds(90));
+                    var name = req.Str("name").Trim();
+                    if (name.Length is < 1 or > 80 || name.Any(char.IsControl)) throw new InvalidDataException("Invalid phone name");
+                    var code = Wire.Code(Pin, nonce, key);
+                    await tls.Send(new { op = "compare" }, setup.Token);
+                    var pcApproval = desktop.ConfirmPair(name, code, setup.Token);
+                    var phone = await tls.Read(setup.Token);
+                    if (phone.Str("op") != "confirm" || !phone.Flag("allow") || !await pcApproval.WaitAsync(setup.Token))
+                        throw new UnauthorizedAccessException("Pairing declined");
+                    lock (gate)
+                    {
+                        if (!PairingOpen) throw new UnauthorizedAccessException("Pairing window closed");
+                        if (Find(key) is null) store.Change(s => s with { Peers = [.. s.Peers, new(key, name, Access.Input, false)] });
+                        Pairing(false);
+                    }
+                    await tls.Send(new { op = "paired" }, setup.Token);
+                    desktop.Status($"Paired {name}");
+                }
+                finally { setup.Cancel(); pairPrompt.Release(); }
+                return;
+            }
+            if (req.Str("op") != "open") throw new InvalidDataException("Unknown handshake");
+            string lane = req.Str("lane");
+            Session session;
+            lock (gate)
+            {
+                var p = Find(key);
+                if (p is null || (route != Route.Local && !p.Internet)) throw new UnauthorizedAccessException("This phone is not authorized");
+                if (lane == "control")
+                {
+                    if (current is not null) throw new IOException("PC already has an active session");
+                    current = owned = new(key, route, Wire.Token(), CancellationTokenSource.CreateLinkedTokenSource(stopping));
+                    desktop.Status($"Connected to {p.Name} via {route}");
+                }
+                session = current ?? throw new UnauthorizedAccessException("Control session ended");
+                if (session.Key != key || session.Route != route || (owned is null && req.Str("session") != session.Id))
+                    throw new UnauthorizedAccessException("Invalid session");
+            }
+            var ct = session.Life.Token;
+            using var close = ct.Register(transport.Dispose);
+            if (owned is not null)
+            {
+                await tls.Send(Profile(session), ct);
+                await Control(tls, session, ct);
+                return;
+            }
+            if (lane != "files" && lane != "screen") throw new InvalidDataException("Invalid channel");
+            Require(session, lane == "files" ? Access.Files : Access.Screen);
+            var slots = lane == "files" ? fileLanes : screenLanes;
+            if (!await slots.WaitAsync(0, ct)) throw new IOException("Channel busy");
+            try
+            {
+                await tls.Send(new { op = "ok" }, ct);
+                if (lane == "files")
+                {
+                    using var transfer = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    using var interrupt = transfer.Token.Register(transport.Dispose);
+                    lock (gate) transfers.Add(transfer);
+                    try { await files.Run(tls, key, transfer.Token); }
+                    finally { lock (gate) transfers.Remove(transfer); }
+                }
+                else await Screen(tls, session, ct);
+            }
+            finally { slots.Release(); }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (tls.IsAuthenticated && !stopping.IsCancellationRequested)
+            {
+                using var deadline = new CancellationTokenSource(800);
+                try { await tls.Send(new { op = "error", message = ex is UnauthorizedAccessException or InvalidDataException or IOException ? ex.Message : "Connection ended" }, deadline.Token); }
+                catch (Exception) { }
+            }
+        }
+        finally { if (owned is not null) { End(owned); owned.Life.Dispose(); } }
+    }
+
+    private async Task Control(Stream s, Session session, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            idle.CancelAfter(TimeSpan.FromSeconds(9));
+            var m = await s.Read(idle.Token);
+            switch (m.Str("op"))
+            {
+                case "ping": await s.Send(Profile(session), idle.Token); break;
+                case "bye": return;
+                case "clipGet": case "clipSet":
+                    Require(session, Access.Clipboard);
+                    var value = m.Str("text");
+                    if (value.Length > 16000) throw new InvalidDataException("Clipboard limit is 16000 characters");
+                    string result = await desktop.Clipboard(m.Str("op") == "clipGet", value, idle.Token);
+                    if (result.Length > 16000) throw new InvalidDataException("Clipboard limit is 16000 characters");
+                    await s.Send(new { op = "clipboard", text = result }, idle.Token);
+                    break;
+                default:
+                    lock (gate)
+                    {
+                        Require(session, m.Str("op") == "point" ? Access.Input | Access.Screen : Access.Input);
+                        desktop.Input(m);
+                    }
+                    await s.Send(new { op = "ok" }, idle.Token);
+                    break;
+            }
+        }
+    }
+
+    private async Task Screen(Stream s, Session session, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var m = await s.Read(ct);
+            Require(session, Access.Screen);
+            if (m.Str("op") != "frame") throw new InvalidDataException("Expected frame request");
+            var monitors = desktop.Monitors();
+            if (monitors.Length == 0) throw new IOException("No monitors available");
+            int monitor = Math.Clamp(m.Int("monitor"), 0, monitors.Length - 1);
+            byte[] jpeg = desktop.Capture(monitor, m.Flag("low"));
+            await s.Send(new { op = "frame", monitor, monitors }, ct);
+            await Wire.WriteFrame(s, jpeg, ct);
+            await Task.Delay(m.Flag("low") ? 750 : 90, ct);
+        }
+    }
+}

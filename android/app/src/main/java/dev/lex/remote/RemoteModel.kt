@@ -1,0 +1,198 @@
+package dev.lex.remote
+
+import android.app.Application
+import android.os.Build
+import android.os.SystemClock
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLHandshakeException
+
+data class Live(val name: String, val route: String, val permissions: Int)
+data class Comparison(val pc: String, val code: String, val answer: CompletableDeferred<Boolean>)
+data class ScreenImage(val image: android.graphics.Bitmap, val monitors: List<String>, val index: Int)
+
+private class OutputQueue {
+    val signal = Channel<Unit>(Channel.CONFLATED)
+    private val pending = ArrayDeque<JSONObject>()
+    @Synchronized fun add(m: JSONObject): Boolean {
+        val last = pending.lastOrNull()
+        if (last != null && m.optString("op") == "move" && last.optString("op") == "move") {
+            for (axis in listOf("x", "y")) last.put(axis, (last.optInt(axis) + m.optInt(axis)).coerceIn(-8192, 8192))
+        } else {
+            if (pending.size >= 192) return false
+            pending.addLast(m)
+        }
+        signal.trySend(Unit)
+        return true
+    }
+    @Synchronized fun next() = pending.removeFirstOrNull()
+}
+
+class RemoteModel(app: Application) : AndroidViewModel(app) {
+    internal val routes = Routes(app)
+    internal val prefs = app.getSharedPreferences("lex", 0)
+    val pcs = MutableStateFlow(readPcs())
+    val nearby = MutableStateFlow<List<Nearby>>(emptyList())
+    val live = MutableStateFlow<Live?>(null)
+    val busy = MutableStateFlow(false)
+    val status = MutableStateFlow("")
+    val comparison = MutableStateFlow<Comparison?>(null)
+    val clipboard = Channel<String>(Channel.BUFFERED)
+    val image = MutableStateFlow<ScreenImage?>(null)
+    val sensitivity = MutableStateFlow(prefs.getFloat("gain", 1.35f))
+    @Volatile var session: Session? = null
+        private set
+    val files = Transfers(app, viewModelScope, routes, { session }, { status.value = it })
+    @Volatile private var ctrl: Link? = null
+    @Volatile private var outbox: OutputQueue? = null
+    private var connection: Job? = null
+    init { discover() }
+
+    private fun readPcs(): List<Pc> {
+        val a = JSONArray(prefs.getString("pcs", "[]"))
+        return List(a.length()) { Pc.read(a.getJSONObject(it)) }
+    }
+    @Synchronized private fun remember(pc: Pc) {
+        val old = pcs.value
+        if (old.any { it == pc }) return
+        pcs.value = old.filterNot { it.pin == pc.pin } + pc
+        prefs.edit().putString("pcs", JSONArray(pcs.value.map { it.json() }).toString()).apply()
+    }
+    fun discover() { viewModelScope.launch {
+        try { nearby.value = routes.discover() } catch (e: Exception) { status.value = e.message.orEmpty() }
+    } }
+    fun qr(raw: String) {
+        try {
+            val obj = JSONObject(raw)
+            require(obj.getString("app") == "lex" && obj.getInt("v") == 1)
+            val pc = Pc.read(obj)
+            require(pc.pin.matches(Regex("[0-9a-f]{64}")) && pc.hosts.size in 1..32 && pc.port in 1..65535)
+            val known = pcs.value.find { it.pin == pc.pin }
+            if (known == null) connect(pc, "Pair") else connect(known.copy(hosts = pc.hosts, port = pc.port), "Local")
+        } catch (_: Exception) { status.value = "This QR code is not a Lex pairing code" }
+    }
+    fun manual(host: String, name: String = host) {
+        try {
+            val t = routes.endpoint(host, 47831, "Local")
+            val known = pcs.value.find { t.host in it.hosts && t.port == it.port }
+            connect(known ?: Pc("", name, listOf(t.host), t.port), if (known != null) "Local" else "Pair")
+        } catch (e: Exception) { status.value = e.message.orEmpty() }
+    }
+    fun found(n: Nearby) {
+        val pc = pcs.value.find { it.pin == n.pin }
+        if (pc == null) manual(n.host, n.name)
+        else connect(pc.copy(hosts = (listOf(n.host) + pc.hosts).distinct()), "Local")
+    }
+    fun gain(value: Float) { sensitivity.value = value; prefs.edit().putFloat("gain", value).apply() }
+
+    fun connect(pc: Pc, mode: String) {
+        if (connection?.isActive == true || busy.value) return
+        busy.value = true; status.value = "Connecting…"
+        connection = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val targets = when (mode) {
+                    "Internet", "Relay" -> buildList {
+                        if (mode == "Internet" && pc.direct.isNotBlank()) add(routes.endpoint(pc.direct, 47832, "Direct"))
+                        if (pc.relay.isNotBlank() && pc.ticket.isNotBlank()) add(routes.endpoint(pc.relay, 443, "Relayed", pc.ticket))
+                    }
+                    else -> pc.hosts.distinct().map { Target(it, pc.port, "Local") }
+                }
+                require(targets.isNotEmpty()) { "Enable internet access on the PC, then sync locally" }
+                val key = Identity.get()
+                for (target in targets) {
+                    ensureActive()
+                    var contacted = false
+                    try {
+                        var peer = pc
+                        if (mode == "Pair") {
+                            routes.dial(target, pc.pin.ifEmpty { null }, true).use { link ->
+                                contacted = true
+                                ensureActive()
+                                ctrl = link
+                                val code = link.beginPair(key, (Build.MANUFACTURER + " " + Build.MODEL).take(80))
+                                val decision = CompletableDeferred<Boolean>()
+                                comparison.value = Comparison(link.pc, code, decision)
+                                val allow = withTimeoutOrNull(85000) { decision.await() } == true
+                                comparison.value = null
+                                link.finishPair(allow)
+                                peer = pc.copy(pin = link.pin, name = link.pc)
+                                remember(peer)
+                            }
+                        }
+                        routes.dial(target, peer.pin).use { link ->
+                            contacted = true
+                            ensureActive()
+                            ctrl = link
+                            val profile = link.open(key, "control", "")
+                            val s = Session(peer, target, key, profile.getString("session"))
+                            val queue = OutputQueue()
+                            outbox = queue; session = s
+                            update(s, profile)
+                            busy.value = false; status.value = ""
+                            files.connected()
+                            var lastPing = SystemClock.elapsedRealtime()
+                            while (currentCoroutineContext().isActive) {
+                                val left = 1500 - (SystemClock.elapsedRealtime() - lastPing)
+                                if (left <= 0) {
+                                    update(s, link.request(Link.msg("ping"))); lastPing = SystemClock.elapsedRealtime(); continue
+                                }
+                                val cmd = queue.next()
+                                if (cmd == null) { withTimeoutOrNull(left) { queue.signal.receive() }; continue }
+                                val reply = link.request(cmd)
+                                if (cmd.optString("op") == "clipGet") clipboard.send(reply.getString("text"))
+                                if (cmd.optString("op") == "clipSet") status.value = "Copied phone text to PC"
+                            }
+                        }
+                        break
+                    } catch (e: Exception) {
+                        if (contacted || e is SSLHandshakeException || e is CertificateException) throw e
+                        if (target == targets.last()) throw e
+                    }
+                }
+            } catch (e: Exception) { if (isActive) status.value = e.message ?: "Connection ended" }
+            finally {
+                comparison.value = null; outbox = null; session = null; ctrl = null
+                files.disconnected(); live.value = null; image.value = null; busy.value = false
+            }
+        }
+    }
+    private fun update(s: Session, p: JSONObject) {
+        require(p.getString("route") == s.target.route) { "PC reported a different connection route" }
+        val peer = s.pc.copy(name = p.getString("pc"), direct = p.optString("direct"), relay = p.optString("relay"), ticket = p.optString("ticket"))
+        remember(peer)
+        live.value = Live(peer.name, s.target.route, p.getInt("permissions"))
+        files.offers(s, p.optJSONArray("offers") ?: JSONArray())
+    }
+    fun command(op: String, vararg kv: Any) {
+        if (outbox?.add(Link.msg(op, *kv)) == false) { status.value = "Input queue full. Reconnect to the PC."; disconnect() }
+    }
+    fun disconnect() {
+        connection?.cancel()
+        comparison.value?.answer?.complete(false)
+        val closing = ctrl
+        viewModelScope.launch(Dispatchers.IO) { runCatching { closing?.abort() } }
+    }
+    suspend fun watch(options: () -> Pair<Int, Boolean>) = withContext(Dispatchers.IO) {
+        val s = session ?: return@withContext
+        val link = routes.lane(s, "screen")
+        val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { runCatching { link.abort() } }
+        }
+        try {
+            while (isActive && session === s) {
+                val (monitor, low) = options()
+                val m = link.request(Link.msg("frame", "monitor", monitor, "low", low))
+                val bytes = link.frame(2 * 1024 * 1024)
+                val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Invalid screen image")
+                ensureActive(); image.value = ScreenImage(bitmap, m.getJSONArray("monitors").strings(), m.getInt("monitor"))
+            }
+        } finally { closer.cancel(); link.close(); image.value = null }
+    }
+    override fun onCleared() { disconnect(); runCatching { ctrl?.abort() }; super.onCleared() }
+}

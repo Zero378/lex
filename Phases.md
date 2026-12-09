@@ -1,0 +1,8 @@
+# Delivery phases
+
+1. **Offline cursor** Prove a JVM TLS client and a .NET TLS server can exchange framed data. Pair over a LAN or hotspot, compare the codes, record both identities, and drive SendInput from the touchpad. The hardware gate is a first pairing and visible cursor motion with WAN disconnected.
+2. **Keyboard and files** Add held-input cleanup, Unicode and shortcuts, Android share intents, Windows file drops, independent file connections, destination selection, conflict handling and restartable verified transfers. Interrupt a 1 GiB transfer and compare both full-file hashes.
+3. **Internet access** Add per-phone authorization, direct addresses, authenticated relay registration, end-to-end pinning and route display. Exercise forced relay, loss of the control stream, and revocation during an active session.
+4. **Screen and desktop controls** Add monitor capture, mapped clicks, zoom, low-data capture, manual clipboard exchange, and media keys. Validate permissions independently. The final hardware gate is a screen view and file retrieval from mobile data.
+
+Build and installation commands are in the [README](README.md). The [verification record](TESTING.md) lists the checks completed in the isolated LAN and the remaining physical-device tests.
