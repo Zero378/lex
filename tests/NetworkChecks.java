@@ -219,11 +219,16 @@ public class NetworkChecks {
             check(state.getInt("x")==19 && state.getInt("y")==-7 && state.getString("text").equals("हिन्दी 🖱 café"),"input delivery");
             rejected(() -> {try(Link l=c.lane("files")){}});
             rejected(() -> {try(Link l=c.lane("screen")){}});
+            check(owner("drop").getInt("offered")==0, "PC offered a file without permission");
             owner("grant","permissions",15,"internet",true);
+            check(owner("drop","changed",true).getString("reason").contains("Recipient changed"), "recipient changed while picking");
+            check(c.send(msg("ping")).getJSONArray("offers").length()==0, "offer leaked to another recipient");
             rejected(() -> {try(Link l=lane(local,null,"files","stale-session")){}});
             ticket=c.send(msg("ping")).getString("ticket"); check(ticket.length()==64,"remote provisioning");
             c.send(msg("button","button","left","down",true)); c.send(msg("key","key","Ctrl","down",true));
-            c.send(msg("clipSet","text","manual clipboard")); check(c.send(msg("clipGet")).getString("text").equals("manual clipboard"),"clipboard");
+            String sharedText="https://example.org/a?q=résumé";
+            c.send(msg("clipSet","text",sharedText));
+            check(c.send(msg("clipGet")).getString("text").equals(sharedText),"shared link clipboard");
             c.transferring=true;
             try(Link l=c.lane("files"); InputStream in=Files.newInputStream(source)) {
                 try {
@@ -235,7 +240,7 @@ public class NetworkChecks {
         inactive();
         JSONObject state=owner("stats");
         check(!state.getBoolean("heldKey") && !state.getBoolean("heldButton") && state.getInt("released")>0, "held input cleanup");
-        System.out.println("PASS Unicode input delivery, permission gates, clipboard round trip and disconnect releases held input in desktop adapter");
+        System.out.println("PASS Unicode input delivery, permission and recipient checks, clipboard link round trip and disconnect releases held input in desktop adapter");
         try(Control c=new Control(local,null); Link l=c.lane("files"); InputStream in=Files.newInputStream(source)) {
             var probed=new AtomicBoolean();
             long resumed=l.upload(in,"large.bin",size,sha,false,(position,total)->{
@@ -283,7 +288,7 @@ public class NetworkChecks {
                 rejected(()->invalid.upload(new ByteArrayInputStream(payload),name,payload.length,wanted,false,(pos,n)->{}));
             }
             check(!Files.exists(dir.resolve("received").resolve(name)) && Files.size(partial)==0,"accepted a corrupted resume prefix");
-            owner("drop");
+            check(owner("drop").getInt("offered")==1, "duplicate offers from one selection");
             var offers=c.send(msg("ping")).getJSONArray("offers");
             check(offers.length()==1 && offers.getJSONObject(0).getString("id").equals(fileId(c,"offer.txt")),"dropped file not offered");
             try(Link ack=c.lane("files")) { ack.request(msg("received","delivery",offers.getJSONObject(0).getString("delivery"))); }

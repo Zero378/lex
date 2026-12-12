@@ -1,6 +1,9 @@
 package dev.lex.remote
 
+import android.content.Intent
 import android.graphics.Bitmap
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -39,6 +42,89 @@ class ConsoleTest {
         ui.onNodeWithContentDescription("More connection options").performClick()
         ui.onNodeWithText("Force relay").assertIsDisplayed()
         ui.onNodeWithText("Pair again").assertIsDisplayed()
+    }
+
+    @Test fun nearbyAddressFollowsIdentityEvenWhenNamesMatch() {
+        val pc = Pc("known", "Study PC", listOf("192.168.1.22"))
+        val seen = Nearby("Study PC", "192.168.1.81", "known")
+        val other = Nearby("Study PC", "192.168.1.51", "unknown")
+        assertEquals(pc, pc.prefer(other))
+        assertEquals(listOf(seen.host, pc.hosts.first()), pc.prefer(seen).prefer(seen).hosts)
+        assertEquals("known", pc.prefer(seen).pin)
+        ui.runOnIdle {
+            model.pcs.value = listOf(pc)
+            model.nearby.value = listOf(seen, other)
+        }
+        ui.onNodeWithText("Nearby · 192.168.1.81").assertIsDisplayed()
+        ui.onNodeWithText(seen.host).assertDoesNotExist()
+        ui.onNodeWithText(other.host).assertIsDisplayed()
+    }
+
+    @Test fun liveRouteAndPermissionChangesInDetails() {
+        showSession()
+        ui.runOnIdle { model.pingMs.value = 32 }
+        ui.onNodeWithContentDescription("Connection details").performClick()
+        ui.onNodeWithText("Local network · Encrypted").assertIsDisplayed()
+        ui.onNodeWithText("32 ms").assertIsDisplayed()
+        ui.onAllNodesWithText("Allowed").assertCountEquals(4)
+        ui.runOnIdle {
+            model.live.value = model.live.value?.copy(permissions = 8)
+            model.pingMs.value = 65
+        }
+        ui.onAllNodesWithText("Off").assertCountEquals(3)
+        ui.onNodeWithText("65 ms").assertIsDisplayed()
+        ui.onNodeWithText("Done").performClick()
+        ui.onNodeWithText("Allow access on your PC").assertIsDisplayed()
+    }
+
+    private fun share(text: String) = ui.runOnIdle {
+        val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(ui.activity, intent)
+    }
+
+    @Test fun sharedLinksWaitForReviewAndClipboardPermission() {
+        val url = "https://example.org/a?q=résumé"
+        share(url)
+        ui.onNodeWithText("Connect to review your shared text.").assertIsDisplayed()
+        ui.onNodeWithText(url).assertDoesNotExist()
+        ui.runOnIdle { model.live.value = Live("Study PC", "Relayed", 1) }
+        ui.onNodeWithText("Copy to Study PC?").assertIsDisplayed()
+        ui.onNodeWithText(url).assertIsDisplayed()
+        ui.onNodeWithText("Copy to PC").assertIsNotEnabled()
+        ui.runOnIdle { model.live.value = model.live.value?.copy(permissions = 5) }
+        ui.onNodeWithText("Copy to PC").assertIsEnabled().performClick()
+        ui.onNodeWithText(url).assertDoesNotExist()
+        share("Private")
+        ui.onNodeWithText("Discard").performClick()
+        ui.runOnIdle { assertNull(model.sharedText.value) }
+        share("x".repeat(16001))
+        ui.onNodeWithText("Copy to PC").assertDoesNotExist()
+        ui.runOnIdle { assertNull(model.sharedText.value) }
+    }
+
+    @Test @Config(qualifiers = "w320dp-h640dp-port-xxhdpi")
+    fun compactTouchpadPreferencesAndFileBadge() {
+        showSession()
+        ui.runOnIdle {
+            model.files.jobs.value = listOf(Transfer("1", "other", "Elsewhere", true),
+                Transfer("2", "", "Pending", true), Transfer("3", "", "Canceled", true, state = "Canceled"),
+                Transfer("4", "", "Done", true, state = "Done"))
+        }
+        ui.onNode(hasStateDescription("1 pending transfer")).assertIsDisplayed()
+        ui.onNodeWithContentDescription("Touchpad settings").performClick()
+        ui.onNodeWithText("Reverse scrolling").assertIsOff().performClick()
+        ui.onNodeWithText("Tap feedback").assertIsOff().performClick()
+        ui.onNodeWithText("Done").performClick()
+        ui.runOnIdle {
+            assertTrue(model.prefs.getBoolean("reverseScroll", false))
+            assertTrue(model.prefs.getBoolean("tapFeedback", false))
+            model.live.value = model.live.value?.copy(permissions = 1)
+        }
+        ui.onNode(hasStateDescription("1 pending transfer")).assertDoesNotExist()
+        ui.onNodeWithText("Controls").performClick()
+        ui.onNodeWithContentDescription("Play / pause").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Volume up").assertIsDisplayed()
+        ui.onNodeWithText("Phone to PC").assertDoesNotExist()
     }
 
     @Test fun connectedPagesAndFileActions() {

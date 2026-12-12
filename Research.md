@@ -2,6 +2,8 @@
 
 Product and engineering review for Lex 0.3.0 · 12 December 2026
 
+The [0.4.0 follow-up](docs/Feature-review.md) reviews KDE Connect and Phone Link, shows the new interface and ranks future additions.
+
 **The most valuable improvement is to make a small desktop target easy to select on a slow connection.** A person checking a spreadsheet from a phone needs the text to stay readable, a way to place the pointer without hiding the cell, and confidence that a tap will go to the intended place. These three problems interact.
 
 This review combines published interaction research, official product and protocol documentation, inspection of Lex 0.2.0 at [9187ff6](https://github.com/Zero378/lex/tree/9187ff6) and tests of the new implementation. Product comparisons describe documented behavior. We have yet to conduct a user study or measure physical phones on cellular networks.

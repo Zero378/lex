@@ -55,7 +55,12 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); receive(intent) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receive(intent) }
+    override fun onResume() {
+        super.onResume()
+        // The local network may have changed while Lex was in the background.
+        if (model.live.value == null && !model.busy.value) model.discover()
+    }
     override fun onPause() {
         if ((model.live.value?.permissions ?: 0) and 1 != 0) model.command("release")
         super.onPause()
@@ -67,7 +72,19 @@ class MainActivity : ComponentActivity() {
         intent?.clipData?.let { d -> repeat(d.itemCount) { d.getItemAt(it).uri?.let(list::add) } }
         if (intent?.action == Intent.ACTION_SEND) intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let(list::add)
         else intent?.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let(list::addAll)
-        if (list.isNotEmpty()) { openFiles++; model.files.import(list.distinct()) }
+        model.sharedText.value = null
+        if (list.isNotEmpty()) {
+            openFiles++
+            model.files.import(list.distinct())
+        } else if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            when {
+                text.isNullOrBlank() -> model.status.value = "No text to share"
+                text.length > 16000 -> model.status.value = "Share up to 16,000 characters at a time"
+                else -> model.sharedText.value = text
+            }
+        }
     }
 
     @Composable private fun Workspace() {
@@ -98,10 +115,10 @@ class MainActivity : ComponentActivity() {
         BoxWithConstraints(Modifier.fillMaxSize().then(if (immersive) Modifier else Modifier.safeDrawingPadding().imePadding())) {
             val rail = current != null && maxWidth >= 520.dp && maxWidth > maxHeight && !immersive
             Row(Modifier.fillMaxSize()) {
-                if (rail) ConsoleNavigation(page, true) { page = it }
+                if (rail) ConsoleNavigation(model, page, true) { page = it }
                 Column(Modifier.fillMaxSize()) {
                     if (!immersive) {
-                        ConsoleHeader(page, current, { showGuide = true }, model::disconnect)
+                        ConsoleHeader(model, page, current) { showGuide = true }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -136,16 +153,43 @@ class MainActivity : ComponentActivity() {
                         }
                         if (!immersive && current != null) SnackbarHost(messages, Modifier.align(Alignment.BottomCenter))
                     }
-                    if (current != null && !immersive && !rail) ConsoleNavigation(page, false) { page = it }
+                    if (current != null && !immersive && !rail) ConsoleNavigation(model, page, false) { page = it }
                 }
             }
         }
         if (showGuide) InstallGuide(onClose = { showGuide = false })
+        if (current != null) ReviewShare(model, current)
         compare?.let { c -> AlertDialog(onDismissRequest = { c.answer.complete(false) }, title = { Text("Pair with " + c.pc + "?") },
             text = { Column { Text("Check that both devices show this code."); Spacer(Modifier.height(12.dp)); Text(c.code, style = MaterialTheme.typography.headlineSmall) } },
             confirmButton = { TextButton(onClick = { c.answer.complete(true) }) { Text("Codes match") } },
             dismissButton = { TextButton(onClick = { c.answer.complete(false) }) { Text("Decline") } }) }
     }
+}
+
+@Composable private fun ReviewShare(model: RemoteModel, live: Live) {
+    val pending by model.sharedText.collectAsState()
+    val text = pending ?: return
+    val session = model.session
+    val allowed = live.permissions and 4 != 0
+    val discard: () -> Unit = { model.sharedText.compareAndSet(text, null) }
+    AlertDialog(onDismissRequest = discard,
+        title = { Text("Copy to " + live.name + "?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(if (allowed) "This replaces the Windows clipboard. Links stay as plain text."
+                    else "Enable Share clipboard for this phone in Devices on your PC.")
+                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerLowest) {
+                    Text(text, Modifier.fillMaxWidth().padding(12.dp))
+                }
+            }
+        },
+        confirmButton = {
+            Button(enabled = allowed, onClick = {
+                if (model.session === session && model.sharedText.compareAndSet(text, null))
+                    model.command("clipSet", "text", text)
+            }) { Text("Copy to PC") }
+        },
+        dismissButton = { TextButton(onClick = discard) { Text("Discard") } })
 }
 
 @Composable private fun InstallGuide(onClose: () -> Unit) {
@@ -245,48 +289,6 @@ class MainActivity : ComponentActivity() {
                     style = if (arrow) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge,
                     modifier = if (caption == key) Modifier else Modifier.semantics { contentDescription = key })
             }
-        }
-    }
-}
-
-@Composable private fun Controls(m: RemoteModel, current: Live, showGuide: () -> Unit, pushClip: () -> Unit) {
-    val permissions = current.permissions
-    var presenting by rememberSaveable { mutableStateOf(false) }
-    if (presenting && permissions and 1 != 0) {
-        PresentationRemote(m, current.presenter) { presenting = false }
-        return
-    }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Clipboard", style = MaterialTheme.typography.titleMedium)
-        if (permissions and 4 == 0) Text("Enable clipboard access on the PC.")
-        else {
-            Button(onClick = pushClip, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Send phone clipboard") }
-            OutlinedButton(onClick = { m.command("clipGet") }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Copy PC clipboard") }
-        }
-        Text("Volume and playback", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
-        if (permissions and 1 == 0) Text("Enable input access on the PC.")
-        else {
-            val keys = mapOf("Lower" to "VolumeDown", "Raise" to "VolumeUp", "Mute" to "Mute",
-                "Previous" to "Previous", "Play / pause" to "PlayPause", "Next" to "Next")
-            keys.keys.chunked(3).forEach { row -> KeyRow(row) { m.command("key", "key", keys.getValue(it)) } }
-            Surface(onClick = { presenting = true }, shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.padding(top = 10.dp)) {
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(painterResource(R.drawable.ic_monitor), null)
-                    Column(Modifier.weight(1f)) {
-                        Text("Presentation remote", style = MaterialTheme.typography.titleMedium)
-                        Text("Slide controls and timer", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Icon(painterResource(R.drawable.ic_arrow), null, Modifier.size(20.dp))
-                }
-            }
-        }
-        HorizontalDivider(Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
-        TextButton(onClick = showGuide) {
-            Icon(painterResource(R.drawable.ic_guide), null, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Install guide")
         }
     }
 }

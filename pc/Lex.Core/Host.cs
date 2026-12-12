@@ -48,6 +48,26 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
         }
     }
 
+    // A file picker or confirmation dialog can stay open across a session change.
+    // Check the confirmed identity and its grant at the point we publish the offers.
+    public int OfferFiles(string key, IEnumerable<string> paths)
+    {
+        var selected = paths.Where(File.Exists).Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (selected.Count == 0) return 0;
+        lock (gate)
+        {
+            if (current != null && current.Key != key)
+                throw new InvalidOperationException("Recipient changed. Review the phone in Files and try again.");
+            if (Find(key)?.Access.HasFlag(Access.Files) != true)
+                throw new InvalidOperationException("File access changed. Review permissions in Devices.");
+            store.Change(s => s with {
+                Offers = s.Offers.Where(o => o.Key != key || !selected.Contains(o.Path))
+                    .Concat(selected.Select(path => new Offer(key, path))).ToArray()
+            });
+        }
+        return selected.Count;
+    }
+
     public void Revoke(string key)
     {
         lock (gate)

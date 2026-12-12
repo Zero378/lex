@@ -12,6 +12,7 @@ internal sealed partial class MainForm : Form
     private readonly CancellationTokenSource life = new();
     private CancellationTokenSource relayLife;
     private Form? pairing;
+    private string? displayedRecipientKey;
 
     public MainForm(X509Certificate2 certificate, Store store)
     {
@@ -20,8 +21,12 @@ internal sealed partial class MainForm : Form
         relayLife = CancellationTokenSource.CreateLinkedTokenSource(life.Token);
         BuildWindow();
         AllowDrop = true;
-        DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
-        DragDrop += (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths) Offer(paths); };
+        string? dropTarget = null;
+        DragEnter += (_, e) => {
+            dropTarget = displayedRecipientKey;
+            e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
+        };
+        DragDrop += (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths) Offer(paths, dropTarget); };
         Shown += (_, _) => {
             RefreshPeers(); RefreshFolders();
             Launch(() => Network.Listen(host, Wire.LanPort, Route.Local, life.Token), "Local listener");
@@ -56,14 +61,22 @@ internal sealed partial class MainForm : Form
         using var buf = new MemoryStream(png.GetGraphic(6)); using var src = Image.FromStream(buf);
         var qr = new PictureBox { Dock = DockStyle.Top, Height = 290, Image = new Bitmap(src),
             BackColor = Color.White, SizeMode = PictureBoxSizeMode.Zoom, AccessibleName = "Pairing QR code" };
-        var dlg = Dialog("Pair a phone", new(452, 495), out var body);
+        var dlg = Dialog("Pair a phone", new(472, 530), out var body);
         body.Controls.Add(Caption(Environment.MachineName, 16, true));
-        body.Controls.Add(Caption("Scan this code with Lex on your phone within two minutes."));
+        body.Controls.Add(Caption("Open Lex on your phone and tap Scan QR code."));
+        var remaining = Caption("Pairing closes in 2:00", 10, true);
+        remaining.ForeColor = Pine;
+        body.Controls.Add(remaining);
         body.Controls.Add(qr);
         body.Controls.Add(Caption("Manual IP entry", 11, true));
         body.Controls.Add(Caption(string.Join("  ·  ", addresses)));
-        var timeout = new System.Windows.Forms.Timer { Interval = 120000 };
-        timeout.Tick += (_, _) => dlg.Close();
+        var deadline = Environment.TickCount64 + 120000;
+        var timeout = new System.Windows.Forms.Timer { Interval = 500 };
+        timeout.Tick += (_, _) => {
+            var seconds = (deadline - Environment.TickCount64 + 999) / 1000;
+            if (seconds <= 0) dlg.Close();
+            else remaining.Text = $"Pairing closes in {seconds / 60}:{seconds % 60:00}";
+        };
         dlg.FormClosed += (_, _) => { timeout.Dispose(); qr.Image?.Dispose(); host.Pairing(false); pairing = null; };
         host.Pairing(true); pairing = dlg; dlg.Show(this); timeout.Start();
     }
@@ -96,20 +109,43 @@ internal sealed partial class MainForm : Form
             phones.SelectedItem = peers.FirstOrDefault(p => p.Key == selected) ?? peers.FirstOrDefault();
         }
         var active = host.ActiveKey != null;
-        connection.Text = host.Connection;
+        connection.Text = active ? "Connected   ·   " + host.Connection : "No active session";
+        connection.BackColor = active ? Color.FromArgb(214, 244, 225) : Color.FromArgb(229, 236, 231);
         connection.ForeColor = active ? Pine : Muted;
-        disconnect.Enabled = active;
+        disconnect.Visible = active;
         pause.Enabled = active;
-        phones.Enabled = peers.Length > 0;
+        pauseScreen.Visible = peers.Length > 0 || pauseScreen.Checked;
         emptyPhones.Visible = peers.Length == 0;
-        permissions.Enabled = phones.SelectedItem is Peer;
+        permissions.Visible = phones.SelectedItem is Peer;
+        RefreshRecipient();
     }
     private void ShowPeer()
     {
         var p = phones.SelectedItem as Peer;
         foreach (var g in grants) g.Value.Checked = p?.Access.HasFlag(g.Key) == true;
         internet.Checked = p?.Internet == true;
-        permissions.Enabled = p != null;
+        RefreshRecipient();
+    }
+    private Peer? FileRecipient()
+    {
+        var key = host.ActiveKey ?? (phones.SelectedItem as Peer)?.Key;
+        return store.Snapshot.Peers.FirstOrDefault(p => p.Key == key);
+    }
+    private void RefreshRecipient()
+    {
+        var target = FileRecipient();
+        displayedRecipientKey = target?.Key;
+        chooseFiles.Enabled = target?.Access.HasFlag(Access.Files) == true;
+        recipient.Text = target == null ? "Pair a phone in Devices first"
+            : !chooseFiles.Enabled ? $"{target.Name}  ·  File access is off"
+            : target.Key == host.ActiveKey ? $"{target.Name}  ·  Connected" : $"{target.Name}  ·  Send on reconnect";
+        if (phones.SelectedItem is Peer selected)
+        {
+            int count = grants.Keys.Count(k => selected.Access.HasFlag(k));
+            var state = selected.Key == host.ActiveKey ? "Connected" : "Paired";
+            selectedPhone.Text = $"{state}   ·   {count} of {grants.Count} permissions enabled   ·   " +
+                (selected.Internet ? "Internet allowed" : "Local only");
+        }
     }
     private void SavePermissions()
     {
@@ -134,19 +170,38 @@ internal sealed partial class MainForm : Form
     }
     private void RefreshFolders()
     { receiver.Text = store.Snapshot.ReceiveDir; shared.Text = store.Snapshot.ShareDir is { Length: > 0 } path ? path : "Individually offered files only"; }
+    private void OpenReceiveFolder()
+    {
+        var path = store.Snapshot.ReceiveDir;
+        Directory.CreateDirectory(path);
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+    }
     private void ChooseFiles()
     {
+        // The connection may change while the picker is open.
+        var key = displayedRecipientKey;
         using var dialog = new OpenFileDialog { Multiselect = true };
-        if (dialog.ShowDialog(this) == DialogResult.OK) Offer(dialog.FileNames);
+        if (dialog.ShowDialog(this) == DialogResult.OK) Offer(dialog.FileNames, key);
     }
-    private void Offer(string[] paths)
+    private void Offer(string[] paths, string? expectedKey)
     {
-        var p = store.Snapshot.Peers.FirstOrDefault(p => p.Key == host.ActiveKey) ?? phones.SelectedItem as Peer;
+        var p = FileRecipient();
+        if (expectedKey != p?.Key) { RefreshRecipient(); Report("Recipient changed. Review the phone in Files and try again."); return; }
         if (p == null || !p.Access.HasFlag(Access.Files)) { Report("Select a paired phone with file permission first"); return; }
-        var offers = paths.Where(File.Exists).Select(path => new Offer(p.Key, Path.GetFullPath(path))).ToArray();
-        var replaced = offers.Select(o => o.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        store.Change(s => s with { Offers = s.Offers.Where(o => o.Key != p.Key || !replaced.Contains(o.Path)).Concat(offers).ToArray() });
-        Report($"{offers.Length} file(s) offered to {p.Name}");
+        if (phones.SelectedItem is Peer selected && selected.Key != p.Key &&
+            MessageBox.Show(this, $"Send to the connected phone {p.Name}? You selected {selected.Name} in Devices.",
+                "Confirm recipient", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+        try
+        {
+            var count = host.OfferFiles(p.Key, paths);
+            Report(count switch {
+                0 => "Choose files to send. Folders cannot be sent.",
+                1 => $"Offered 1 file to {p.Name}",
+                _ => $"Offered {count} files to {p.Name}"
+            });
+        }
+        catch (Exception ex) { Report(ex.Message); }
     }
     private void SaveRoutes()
     {

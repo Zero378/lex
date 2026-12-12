@@ -19,6 +19,10 @@ import kotlinx.coroutines.*
 
 data class Pc(val pin: String, val name: String, val hosts: List<String>, val port: Int = 47831,
               val direct: String = "", val relay: String = "", val ticket: String = "") {
+    // Discovery suggests an address only. The TLS connection still checks the saved certificate.
+    fun prefer(seen: Nearby?): Pc = if (seen == null || pin.isBlank() || seen.pin != pin) this
+        else copy(hosts = (listOf(seen.host) + hosts).distinct().take(32))
+
     fun json() = JSONObject().put("pin", pin).put("name", name).put("hosts", JSONArray(hosts))
         .put("port", port).put("direct", direct).put("relay", relay).put("ticket", ticket)
     companion object {

@@ -36,7 +36,16 @@ while (Console.ReadLine() is { } line)
         case "pairing": host.Pairing(true); break;
         case "approve": desktop.Decision?.TrySetResult(m.Flag("allow")); break;
         case "grant": host.SetAccess(store.Snapshot.Peers.Single().Key, (Access)m.Int("permissions"), m.Flag("internet")); break;
-        case "drop": store.Change(s => s with { Offers = [new(s.Peers.Single().Key, Path.Combine(dir, "shared", "offer.txt"))] }); break;
+        case "drop":
+            string key = store.Snapshot.Peers.Single().Key;
+            string path = Path.Combine(dir, "shared", "offer.txt");
+            try
+            {
+                int offered = host.OfferFiles(m.Flag("changed") ? "previous-phone" : key, [path, path]);
+                Reply(new { offered });
+            }
+            catch (InvalidOperationException ex) { Reply(new { offered = 0, reason = ex.Message }); }
+            continue;
         case "disconnect": host.Disconnect(); break;
         case "pauseScreen": host.ScreenPaused = m.Flag("paused"); break;
         case "changePicture": desktop.Revision++; break;

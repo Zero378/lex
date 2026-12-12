@@ -23,31 +23,50 @@ class PadView(context: Context, private val model: RemoteModel) : View(context) 
         }
     }
     init { contentDescription = "Remote touchpad"; isClickable = true }
+    // The grid is one repeated tile. Finger motion only changes the focus ring.
+    private val grid = Paint().apply {
+        val size = (19 * density).roundToInt()
+        val tile = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        ink.color = Color.rgb(62, 88, 78)
+        Canvas(tile).drawCircle(size / 2f, size / 2f, density, ink)
+        shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+    }
+    private var focusX = 0f
+    private var focusY = 0f
     override fun onDraw(c: Canvas) {
-        c.drawColor(Color.rgb(29, 49, 46))
-        ink.color = Color.rgb(65, 88, 81); val spacing = 18 * density
-        var y = height / 2 % spacing
-        while (y < height) {
-            var x = width / 2 % spacing
-            while (x < width) { c.drawCircle(x, y, density, ink); x += spacing }
-            y += spacing
-        }
-        ink.color = if (drag) Color.rgb(174, 241, 193) else Color.rgb(119, 154, 137)
-        ink.strokeWidth = 1.5f * density
-        val cx = width / 2f; val cy = height / 2f
+        c.drawColor(Color.rgb(24, 45, 40))
+        c.drawPaint(grid)
+        val active = pressed || multi
+        val cx = if (active) focusX else width / 2f
+        val cy = if (active) focusY else height / 2f
+        val radius = (if (drag) 39 else if (active) 32 else 24) * density
+        ink.style = Paint.Style.FILL
+        ink.color = if (active) 0x304CEFA1 else 0xFF203D33.toInt()
+        c.drawCircle(cx, cy, radius, ink)
+        ink.style = Paint.Style.STROKE
+        ink.strokeWidth = (if (drag) 3f else 1.5f) * density
+        ink.color = if (active) 0xFF9CE6BC.toInt() else 0xFF3C6554.toInt()
+        c.drawCircle(cx, cy, radius, ink)
+        if (multi) c.drawCircle(cx, cy, radius + 6 * density, ink)
+        ink.color = 0xFFA9DCC2.toInt()
         c.drawLine(cx - 7*density, cy, cx + 7*density, cy, ink)
         c.drawLine(cx, cy - 7*density, cx, cy + 7*density, ink)
     }
+    private fun tap(button: String) {
+        model.command("click", "button", button)
+        if (model.tapFeedback.value) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
     private fun end() {
-        pressed = false; removeCallbacks(hold)
-        if (drag) { model.command("button", "button", "left", "down", false); drag = false; invalidate() }
+        pressed = false; multi = false; removeCallbacks(hold); invalidate()
+        if (drag) { model.command("button", "button", "left", "down", false); drag = false }
     }
     override fun onDetachedFromWindow() { end(); super.onDetachedFromWindow() }
-    override fun performClick(): Boolean { super.performClick(); model.command("click", "button", "left"); return true }
+    override fun performClick(): Boolean { super.performClick(); tap("left"); return true }
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent.requestDisallowInterceptTouchEvent(true)
+                focusX = e.x; focusY = e.y; invalidate()
                 startX = e.x; lastX = e.x; startY = e.y; lastY = e.y
                 moved = false; multi = false; twoMoved = false; pressed = true
                 postDelayed(hold, ViewConfiguration.getLongPressTimeout().toLong())
@@ -56,18 +75,21 @@ class PadView(context: Context, private val model: RemoteModel) : View(context) 
                 end(); multi = true
                 if (e.pointerCount == 2) {
                     twoX = (e.getX(0) + e.getX(1)) / 2; twoY = (e.getY(0) + e.getY(1)) / 2
+                    focusX = twoX; focusY = twoY
                     centerY = twoY; wheel = 0f
                 } else twoMoved = true
             }
             MotionEvent.ACTION_MOVE -> {
                 if (e.pointerCount >= 2) {
                     val x = (e.getX(0) + e.getX(1)) / 2; val y = (e.getY(0) + e.getY(1)) / 2
+                    focusX = x; focusY = y; postInvalidateOnAnimation()
                     if (hypot(x-twoX, y-twoY) > slop) twoMoved = true
                     wheel += (y-centerY) / (24 * density)
                     centerY = y
                     val ticks = wheel.toInt()
-                    if (ticks != 0) { model.command("scroll", "y", ticks * 120); wheel -= ticks }
+                    if (ticks != 0) { model.command("scroll", "y", ticks * (if (model.reverseScroll.value) -120 else 120)); wheel -= ticks }
                 } else if (!multi) {
+                    focusX = e.x; focusY = e.y; postInvalidateOnAnimation()
                     if (!moved && hypot(e.x-startX, e.y-startY) > slop) { moved = true; removeCallbacks(hold) }
                     if (moved || drag) {
                         val gain = model.sensitivity.value / density
@@ -79,7 +101,7 @@ class PadView(context: Context, private val model: RemoteModel) : View(context) 
                 }
             }
             MotionEvent.ACTION_UP -> {
-                if (multi) { if (!twoMoved && e.eventTime-e.downTime < 400) model.command("click", "button", "right") }
+                if (multi) { if (!twoMoved && e.eventTime-e.downTime < 400) tap("right") }
                 else if (!moved && !drag) performClick()
                 end(); parent.requestDisallowInterceptTouchEvent(false)
             }

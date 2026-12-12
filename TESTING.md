@@ -1,19 +1,21 @@
 # Verification
 
-## Build artifacts for 0.3.0
+## Build artifacts for 0.4.0
 
-The Android debug build and x64 Windows self-contained publish both completed. Android's package tools verified the APK signature (v2), minimum API 26 and launcher activity. Android lint reported zero errors and three warnings, covering the certificate-pin trust manager and two views constructed directly by Compose. The certificate matches the 0.2.0 APK in commit `9187ff6`. The Windows output is an x64 PE GUI executable. Both builds embed the same installation instructions and download links.
+The Android debug build and x64 Windows self-contained publish both completed. Android's package tools verified the APK signature (v2), minimum API 26 and launcher activity. Android lint reported zero errors and three warnings, covering the certificate-pin trust manager and two views constructed directly by Compose. The certificate matches the 0.3.0 APK in commit `7f5ecdc`. The Windows output is an x64 PE GUI executable. Both builds embed the same installation instructions and download links.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `out/android/Lex.apk` | `88b8f35863f2fcc6a9d4661f0d630dee384d56734f00e43aa7c82315b37c3536` |
-| `out/windows/Lex.Windows.exe` | `7c9c25e56d34dd61013902c6e778e626643d907b6db91f64c713b18b1133d25f` |
+| `out/android/Lex.apk` | `82f2318398e0412eaf0b57ade040454b98d69d4b066dee94b5113efb206023e5` |
+| `out/windows/Lex.Windows.exe` | `6abd2925409db302f5f7aaffb2dccbb492f108e01646ba8a18661720e16ef8b7` |
 
 ## Android UI and gestures
 
-All 17 Android tests passed. Ten unit tests cover click mapping, pan and crop limits, zoom, rotation, precision aiming, adaptive quality thresholds, JPEG metering and batch retrieval planning. Seven Robolectric tests exercise the Compose activity on simulated API 35 screens. They cover installation links, manual entry, the relay menu, touchpad settings, modifiers, file cancellation and history, searching and selecting multiple files, presentation controls, monitor and quality options, full-screen entry and exit, two-finger reveal, precision mode, Unicode quick typing, view-only permissions and the paused state.
+All 21 Android tests passed. Ten unit tests cover click mapping, pan and crop limits, zoom, rotation, precision aiming, adaptive quality thresholds, JPEG metering and batch retrieval planning. Eleven Robolectric tests exercise the Compose activity on simulated API 35 screens. They cover installation links, manual entry, the relay menu, touchpad settings, modifiers, file cancellation and history, searching and selecting multiple files, presentation controls, monitor and quality options, full-screen entry and exit, two-finger reveal, precision mode, Unicode quick typing, view-only permissions and the paused state.
 
-The UI tests supply session data and images in memory. The [sample screens](Research.md) were captured in a separate Robolectric native graphics run. They illustrate layout and gestures with simulated desktop content.
+The four new cases exercise matching a discovered PC by certificate fingerprint after an address change, live permission and latency updates, Android text sharing with confirmation and a clipboard grant, and the touchpad preferences and file badge at 320 dp. The UI tests use in-memory session data. They test consent and dismissal separately from the transport test of the Windows clipboard adapter.
+
+The [0.4.0 screenshots](docs/Feature-review.md) came from a separate Robolectric native graphics run. I checked the layouts at 320 × 640 and 393 × 852 dp and exercised the full-screen viewer in landscape. Sample PC names, remote images, transfer progress and latency are simulated. The Windows GUI was cross-compiled on Linux. It still needs a visual check on Windows.
 
 Run from the repository root with JDK 17 and the Android SDK. The first run downloads the Robolectric Android runtime.
 
@@ -31,7 +33,8 @@ The 1 GiB suite passed in an isolated Linux network namespace with a virtual Eth
 | --- | --- |
 | First pairing offline | Broadcast discovery returned the PC. Both endpoints calculated the same code. Declining on either side prevented trust. Approving both enabled local input. An incorrect certificate pin and a pairing attempt on the direct internet listener were rejected. |
 | Input and permissions | Pointer deltas and Unicode text reached the adapter. Permission checks rejected unauthorized file, screen, clipboard and screen-click requests. The adapter released held input on disconnect and after heartbeat loss. |
-| Interrupted upload | The local upload resumed at 268,435,456 bytes and finished at 1,073,741,824 bytes. The host acknowledged 27 mouse commands during the resumed payload. The maximum recorded round trip was 10 ms in this run. |
+| Interrupted upload | The local upload resumed at 268,435,456 bytes and finished at 1,073,741,824 bytes. The host acknowledged 26 mouse commands during the resumed payload. The maximum recorded round trip was 33 ms in this run. This is a fixture measurement. |
+| Recipient and clipboard | The host rejected a file offer without file permission and rejected an old recipient key while another phone was active. Selecting the same file twice produced one offer. A Unicode URL made a round trip as clipboard text. |
 | File handling | The host reported an overwrite conflict, accepted an approved replacement, rejected an invalid filename, a bad digest and a corrupted partial file during resume, and acknowledged a dropped-file offer. Pausing a file transfer kept the control connection usable. |
 | Direct and forced relay | The direct listener reported **Direct**. A fresh session through the TLS relay reported **Relayed**. Aborting a blocked file read preserved the control connection. The screen channel delivered a synthetic frame for the selected monitor in low-data mode and the control channel accepted a normalized click. The 1 GiB download resumed at 268,435,456 bytes. |
 | Screen reuse | Ten successive 128 KiB synthetic pictures with identical bytes and moving pointer coordinates produced one JPEG payload and nine metadata-only replies. This saves 90% of the image bytes in this specific sequence. Network framing and TLS overhead are excluded. Changing the picture, monitor, preset or channel forced a fresh payload. A legacy request still received full image bytes. |
@@ -46,7 +49,7 @@ bc71eb4f7494178598b4a077e5ce57111db8fe93a9dae899fa0fd1a654017305
 
 ## Version compatibility
 
-The 32 MiB suite passed with the 0.2.0 Java client and 0.3.0 host, and again with the 0.3.0 client and 0.2.0 host. The latter run also checked that the updated picture reader consumes full frames from an older companion when requesting reuse. These tests use the JVM transport and .NET fixture.
+Earlier 0.3.0 verification used a 32 MiB suite. It passed with the 0.2.0 Java client and 0.3.0 host, and again with the 0.3.0 client and 0.2.0 host. The latter run also checked that the updated picture reader consumes full frames from an older companion when requesting reuse. These tests use the JVM transport and .NET fixture.
 
 ## Upload performance in 0.2.0
 
@@ -102,6 +105,7 @@ The following checks are pending on an Android phone and an interactive Windows 
 4. **Away from home.** Restore the PC’s internet connection. Authorize this phone, enable screen and file access, configure a reachable direct endpoint and relay, and sync locally. Disconnect Wi-Fi on the phone and use mobile data. Check **Direct** when the public address is reachable. Retrieve a file and open **Screen → Full screen**. Check rotation, automatic toolbar hiding, two-finger reveal, fit and fill modes, pinch zoom, pan, switching monitors, low-data mode and tap accuracy at each corner. Use Android Back and verify that the phone’s prior orientation and system bars return. Repeat using **⋯ → Force relay** and check **Relayed**. Also try **Internet** with the direct endpoint unreachable to exercise automatic fallback.
 5. **Small targets and presentations.** Compare direct and precision clicks on a spreadsheet at mixed display scale factors. Check the visible pointer, lens, right-click and quick keyboard. Focus a slide deck, navigate forward and backward, test the presentation shortcuts and verify the phone timer. Search for and retrieve a batch of files from more than one results page.
 6. **Privacy and authorization changes.** Use the PC’s screen pause switch while downloading. Verify that the previous picture clears, the sharing indicator changes, file progress continues and resuming shows a fresh picture. Disable each of the four permissions and try the corresponding operation. Disconnect the session from Windows and verify that the phone can reconnect. During a new screen session with a download in progress, revoke the phone. Verify the screen stops updating, the download stops, and subsequent local and internet connections require renewed authorization.
+7. **Device and sharing controls in 0.4.0.** Check the sidebar, countdown and permission summary at 100% and 150% Windows display scale. Change the PC’s address, refresh on Android and verify the saved computer reconnects. Tap the page header and check the route and four permissions. Toggle reverse scrolling and tap feedback, then restart the app. Share a link, decline once, then approve. Verify that only clipboard text changes on the intended PC. With two paired phones, switch recipients while the Windows picker is open and confirm Lex blocks the send. Open the receive folder.
 
 For an independent digest comparison after a hardware download, run these commands in PowerShell with USB debugging enabled. Substitute the two actual paths. Each new test file has its own expected hash.
 

@@ -46,12 +46,15 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
     val busy = MutableStateFlow(false)
     val status = MutableStateFlow("")
     val comparison = MutableStateFlow<Comparison?>(null)
+    val sharedText = MutableStateFlow<String?>(null)
     val clipboard = Channel<String>(Channel.BUFFERED)
     val image = MutableStateFlow<ScreenImage?>(null)
     internal val streamStats = MutableStateFlow<StreamStats?>(null)
     internal val screenPaused = MutableStateFlow(false)
     internal val pingMs = MutableStateFlow<Long?>(null)
     private val streamGeneration = java.util.concurrent.atomic.AtomicLong()
+    val reverseScroll = MutableStateFlow(prefs.getBoolean("reverseScroll", false))
+    val tapFeedback = MutableStateFlow(prefs.getBoolean("tapFeedback", false))
     val sensitivity = MutableStateFlow(prefs.getFloat("gain", 1.35f))
     @Volatile var session: Session? = null
         private set
@@ -59,7 +62,6 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var ctrl: Link? = null
     @Volatile private var outbox: OutputQueue? = null
     private var connection: Job? = null
-    init { discover() }
 
     private fun readPcs(): List<Pc> {
         val a = JSONArray(prefs.getString("pcs", "[]"))
@@ -99,7 +101,15 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
     fun found(n: Nearby) {
         val pc = pcs.value.find { it.pin == n.pin }
         if (pc == null) manual(n.host, n.name)
-        else connect(pc.copy(hosts = (listOf(n.host) + pc.hosts).distinct()), "Local")
+        else connect(pc.prefer(n), "Local")
+    }
+    fun setReverseScroll(value: Boolean) {
+        reverseScroll.value = value
+        prefs.edit().putBoolean("reverseScroll", value).apply()
+    }
+    fun setTapFeedback(value: Boolean) {
+        tapFeedback.value = value
+        prefs.edit().putBoolean("tapFeedback", value).apply()
     }
     fun gain(value: Float) { sensitivity.value = value; prefs.edit().putFloat("gain", value).apply() }
 
@@ -191,6 +201,7 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
         files.offers(s, p.optJSONArray("offers") ?: JSONArray())
     }
     fun command(op: String, vararg kv: Any) {
+        if (op == "clipSet" || op == "clipGet") status.value = ""
         if (outbox?.add(Link.msg(op, *kv)) == false) { status.value = "Input queue full. Reconnect to the PC."; disconnect() }
     }
     fun disconnect() {

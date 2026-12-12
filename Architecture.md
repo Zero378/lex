@@ -18,6 +18,14 @@ File traffic and JPEG frames use separate connections from input. Downloads are 
 
 On Android, one monitor transform controls image rendering and tap coordinates in both fit and fill modes. The viewer ignores taps outside the image. Screen clicks require both screen and input permissions. Entering full screen keeps the stream open. Leaving the screen tab or stopping the activity closes it.
 
+## Device selection and sharing in 0.4.0
+
+Android groups discovery results with saved PCs by certificate fingerprint. A matching result moves the observed address to the front of the local candidate list. Discovery cannot change the trusted certificate or the internet routes. The connection panel reads the route and permission mask from the authenticated session and the round-trip time from its existing heartbeat.
+
+For Android plain-text shares, the phone holds the text in memory while the user chooses a PC. Confirmation sends the existing `clipSet` command, subject to the clipboard permission and 16,000-character limit. Files take precedence over any accompanying caption. Lex treats URLs as text.
+
+For Windows file offers the connected phone takes priority over the selected phone. The UI asks for confirmation when these differ and remembers the recipient while the owner picks or drags files. The host rechecks the recipient and file grant under the same lock used for session and permission changes, then records one offer per distinct path for that phone.
+
 ## Screen updates in 0.3.0
 
 The existing version 1 control profile advertises optional `screenV2` and `presenter` features. The phone falls back to the original screen settings and legacy keys when they are absent. The screen request retains `monitor` and `low` and adds a bounded `edge` preset, a `screenV2` pause capability and a `reuse` flag.
