@@ -4,7 +4,9 @@ Use an Android phone as a touchpad and keyboard for your Windows PC. A local ses
 
 ## Install the builds
 
-**Lex 0.3.0** keeps your existing pairing. Update both apps for adaptive screen quality, the Windows pointer, right-click and the full set of presentation keys. The [verification record](TESTING.md) includes SHA-256 checksums and test results.
+**Current version · [v0.3.0](https://github.com/Zero378/lex/tree/v0.3.0)** · [Version history and older downloads](#version-history)
+
+Lex 0.3.0 keeps your existing pairing. Update both apps for adaptive screen quality, the Windows pointer, right-click and the full set of presentation keys. The [verification record](TESTING.md) includes SHA-256 checksums and test results.
 
 ### Android phone
 
@@ -37,6 +39,30 @@ Start-Process (Join-Path $lexDir 'Lex.Windows.exe')
 adb install -r '.\out\android\Lex.apk'
 adb shell am start -n dev.lex.remote/.MainActivity
 ~~~
+
+## Version history
+
+Each [Git tag](https://github.com/Zero378/lex/tags) points to the original source and both builds for that version. Use the downloads from the same row to get a matching pair.
+
+| Version | Build commit | Main changes | Android | Windows |
+| --- | --- | --- | --- | --- |
+| [v0.1.0](https://github.com/Zero378/lex/tree/v0.1.0) | [`6fef66f`](https://github.com/Zero378/lex/commit/6fef66fe3a3bbb6dd9e0ef75be117b49c9c98235) | First release with offline pairing, remote input, files, screen viewing and encrypted relay access | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.1.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.1.0/out/windows/Lex.Windows.exe) |
+| [v0.2.0](https://github.com/Zero378/lex/tree/v0.2.0) | [`9187ff6`](https://github.com/Zero378/lex/commit/9187ff6e6454f8c9aaeea813442c77c441354635) | Redesigned controls, full-screen viewing, faster uploads and in-app install guides | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.2.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.2.0/out/windows/Lex.Windows.exe) |
+| **[v0.3.0](https://github.com/Zero378/lex/tree/v0.3.0)** | [`7f5ecdc`](https://github.com/Zero378/lex/commit/7f5ecdce9946303531c56162d267062bf6e359bd) | Adaptive streaming, precision magnifier, screen pause, quick keyboard, presentation controls and batch downloads | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.3.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.3.0/out/windows/Lex.Windows.exe) |
+
+### Which version am I using?
+
+- **Android** — Open **Settings → Apps → Lex** and look for the version at the bottom of the app info page.
+- **Windows** — Right-click `Lex.Windows.exe` and open **Properties → Details → File version**. The first release, v0.1.0, used the .NET default `1.0.0.0`. Later builds show `0.2.0.0` or `0.3.0.0`.
+- **Source checkout** — Run these commands in the repository to fetch the tags, show the nearest release and identify your exact working revision.
+
+~~~sh
+git fetch origin --tags
+git describe --tags --match "v[0-9]*" --abbrev=0
+git describe --tags --match "v[0-9]*" --always --dirty
+~~~
+
+For example, `v0.3.0-1-gabcdef0` means your checkout is one commit past v0.3.0 at commit `abcdef0`. A `-dirty` suffix indicates uncommitted changes to tracked files.
 
 ## New in 0.3.0
 
