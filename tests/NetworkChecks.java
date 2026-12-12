@@ -160,6 +160,37 @@ public class NetworkChecks {
         System.out.printf(Locale.ROOT,"Median %.3f s, %.1f MiB/s, %d mouse RTTs, p95 %d ms, max %d ms%n",
             seconds.get(2),size/1048576.0/seconds.get(2),rtts.size(),rtts.get((int)Math.ceil(.95*rtts.size())-1),rtts.get(rtts.size()-1));
     }
+    static void checkPictures(Control control, Link screen) throws Exception {
+        check(control.profile.optBoolean("screenV2") && control.profile.optBoolean("presenter"), "capabilities");
+        var first = screen.picture(0, false, 960, true);
+        check(first.jpeg().length == 131072, "initial picture");
+        int x = first.header().getJSONObject("pointer").getInt("x");
+        for (int i = 0; i < 9; i++) {
+            var still = screen.picture(0, false, 960, true);
+            int next = still.header().getJSONObject("pointer").getInt("x");
+            check(still.jpeg() == null && still.header().getBoolean("same") && next > x, "cursor-only update");
+            x = next;
+        }
+        owner("changePicture");
+        var changed = screen.picture(0, false, 960, true);
+        check(changed.jpeg()[7] == 1, "changed image lost");
+        check(screen.picture(0, false, 960, false).jpeg() != null, "explicit refresh");
+        check(screen.picture(1, false, 960, true).jpeg() != null, "monitor change");
+        check(screen.picture(1, false, 1920, true).header().getInt("edge") == 1920, "detail profile");
+        var bounded = screen.picture(1, false, 99999, true);
+        check(bounded.header().getInt("edge") == 1280 && bounded.jpeg() != null, "profile change and bounds");
+        var low = screen.picture(1, true, 1920, true);
+        check(low.header().getInt("edge") == 640 && low.jpeg()[3] == 1, "low data override");
+        owner("pauseScreen","paused",true);
+        int captures=owner("stats").getInt("captures");
+        var paused=screen.picture(1, true, 640, true);
+        check(paused.header().getString("op").equals("paused") && paused.jpeg()==null, "privacy pause");
+        check(captures==owner("stats").getInt("captures"),"capture while paused");
+        check(control.send(msg("ping")).getString("op").equals("status"),"pause ended control");
+        owner("pauseScreen","paused",false);
+        check(screen.picture(1, true, 640, true).jpeg()!=null, "missing fresh picture on resume");
+        System.out.println("PASS relay screen: 1 full 128 KiB picture + 9 cursor-only updates, changed image, forced refresh, profile bounds, monitor switch and owner pause/resume");
+    }
     static void run() throws Exception {
         discovery();
         rejected(() -> { try (Link l=tls(local, "0".repeat(64),null,false)) { l.open(key,"control",""); } });
@@ -280,8 +311,14 @@ public class NetworkChecks {
             try(Link screen=c.lane("screen")){
                 var frame=screen.request(msg("frame","monitor",1,"low",true));
                 check(frame.getJSONArray("monitors").length()==2 && Arrays.equals(screen.frame(65536),new byte[]{-1,-40,1,1,-1,-39}),"screen lane");
+                // A legacy phone must always receive image bytes, even for identical requests.
+                screen.request(msg("frame","monitor",1,"low",true));
+                check(screen.frame(65536).length == 6, "legacy screen compatibility");
+                checkPictures(c,screen);
             }
             c.send(msg("point","monitor",1,"x",2400,"y",3000)); check(owner("stats").getInt("clicks")==1,"screen click");
+            c.send(msg("point","monitor",1,"x",7500,"y",4800,"button","right"));
+            check(owner("stats").getString("button").equals("right"),"screen right-click");
             var id=fileId(c,"large.bin"); var part=dir.resolve("phone.part").toFile();
             try(Link get=c.lane("files")){
                 try { get.download(part,id,"",(name,digest,n)->check(digest.equals(sha),"source digest"),(pos,n)->{if(pos>=size/4)throw new InterruptedTransfer();});
@@ -295,20 +332,22 @@ public class NetworkChecks {
                 c.transferring=false;
                 System.out.println("PASS forced relay, screen metadata/frame and normalized click via adapter; retrieved "+size+" bytes, resumed at "+resumed+", SHA-256 "+sha);
             }
-            try(Link active=c.lane("files")){
+            try(Link viewer=c.lane("screen"); Link active=c.lane("files")){
+                check(viewer.picture(1,false,960,true).jpeg()!=null, "new screen lane reused prior image");
                 active.request(msg("get","id",id,"sha","","offset",0));
                 byte[] first=active.frame(Link.CHUNK);
                 owner("revoke"); inactive();
                 long buffered=first.length;
                 try { while(buffered<size) buffered+=active.frame(Link.CHUNK).length; } catch(IOException expected) {}
                 check(buffered<size,"revocation did not stop file stream");
+                rejected(()->viewer.picture(1,false,960,true));
                 rejected(()->c.send(msg("ping")));
             }
         }
         rejected(()->{try(Control c=new Control(local,null)){}});
         rejected(()->{try(Control c=new Control(direct,null)){}});
         rejected(()->{try(Control c=new Control(relay,ticket)){}});
-        System.out.println("PASS live revocation closed control and file stream and denied subsequent local, direct and relay authentication");
+        System.out.println("PASS live revocation closed screen, control and file stream and denied subsequent local, direct and relay authentication");
     }
     public static void main(String[] args) throws Exception {
         dir=Path.of(args[0]); relay=Integer.parseInt(args[1]); size=Long.parseLong(args[2])*1024*1024;

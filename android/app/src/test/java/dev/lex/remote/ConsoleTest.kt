@@ -19,7 +19,7 @@ class ConsoleTest {
 
     // Exercise the real activity and its UI without opening a control session.
     private fun showSession() = ui.runOnIdle {
-        model.live.value = Live("Study PC", "Local", 15)
+        model.live.value = Live("Study PC", "Local", 15, screenV2 = true, presenter = true)
         model.image.value = ScreenImage(Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888),
             listOf("Monitor 1", "Monitor 2"), 0)
     }
@@ -106,5 +106,71 @@ class ConsoleTest {
         toggle()
         ui.onNodeWithText("Exit full screen").performClick()
         ui.onNodeWithText("Disconnect").assertIsDisplayed()
+    }
+
+    @Test fun precisionStatsQuickTypingAndPrivacy() {
+        showSession()
+        ui.onNodeWithText("Screen").performClick()
+        ui.onNodeWithText("Display").performClick()
+        ui.onNodeWithText("High detail").performClick()
+        ui.onNodeWithText("Display").performClick()
+        ui.onNodeWithText("Stream stats").performClick()
+        ui.onNodeWithText("1280 × 720").assertExists()
+        ui.onNodeWithText("Touch").performClick()
+        ui.onNodeWithText("Precision").performClick()
+        ui.onNodeWithText("Drag to aim", substring = true).assertIsDisplayed()
+        ui.onRoot().performTouchInput { swipe(center, center + Offset(120f, 35f)) }
+        ui.onNodeWithText("Precision").performClick()
+        ui.onNodeWithText("Quick keyboard").performClick()
+        ui.onNodeWithText("Type on PC").performTextInput("Résumé")
+        ui.onNodeWithText("Send text").assertIsEnabled().performClick()
+        ui.onNodeWithText("Precision").performClick()
+        ui.onNodeWithText("View only").performClick()
+        ui.onNodeWithText("View only").performClick()
+        ui.onNodeWithText("Quick keyboard").assertIsNotEnabled()
+        ui.onNodeWithText("Touch").performClick()
+        ui.runOnIdle { model.screenPaused.value = true }
+        ui.onNodeWithText("Screen sharing paused on the PC").assertIsDisplayed()
+        ui.onNodeWithText("1280 × 720").assertDoesNotExist()
+        ui.onNodeWithText("View only").assertIsNotEnabled()
+    }
+
+    @Test fun filterSortAndSelectAcrossQueries() {
+        showSession()
+        ui.runOnIdle {
+            model.files.listing.value = listOf(Listing("1", "Plan.pdf", 4000), Listing("2", "Sales.PDF", 8000),
+                Listing("3", "Notes.txt", 60))
+        }
+        ui.onNodeWithText("Files").performClick()
+        ui.onNodeWithContentDescription("Sort PC files").performClick()
+        ui.onNodeWithText("Largest first").performClick()
+        ui.onNodeWithText("Select").performClick()
+        ui.onNodeWithText("Search PC files").performTextInput("pdf")
+        ui.onNodeWithText("Notes.txt").assertDoesNotExist()
+        ui.onNodeWithText("Select shown").performClick()
+        ui.onNodeWithText("Retrieve 2", substring = true).assertIsEnabled()
+        ui.onNodeWithText("Search PC files").performTextClearance()
+        ui.onNodeWithText("Notes.txt").performClick()
+        ui.onNodeWithText("Retrieve 3", substring = true).assertIsEnabled()
+        ui.onNodeWithText("Clear shown").performClick()
+        ui.onNodeWithText("Retrieve 0").assertIsNotEnabled()
+    }
+
+    @Test fun presenterAndReadOnlySession() {
+        showSession()
+        ui.onNodeWithText("Controls").performClick()
+        ui.onNodeWithText("Presentation remote").performClick()
+        ui.onNodeWithText("Start show").performClick()
+        ui.onNodeWithText("Pause timer").performClick()
+        ui.onNodeWithText("Reset timer").performClick()
+        ui.onNodeWithText("00:00").assertIsDisplayed()
+        ui.onNodeWithText("Done").performClick()
+        ui.runOnIdle { model.live.value = Live("Study PC", "Local", 8) }
+        ui.onNodeWithText("Presentation remote").assertDoesNotExist()
+        ui.onNodeWithText("Screen").performClick()
+        ui.onNodeWithText("View only").assertIsNotEnabled()
+        ui.onNodeWithText("Display").performClick()
+        ui.onNodeWithText("High detail").assertDoesNotExist()
+        ui.onNodeWithText("Standard").assertExists()
     }
 }

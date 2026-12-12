@@ -89,7 +89,23 @@ class PadView(context: Context, private val model: RemoteModel) : View(context) 
     }
 }
 
-class MonitorView(context: Context, private val model: RemoteModel) : View(context) {
+internal enum class ScreenInput(val title: String) {
+    Direct("Touch"), Precision("Precision"), ViewOnly("View only")
+}
+
+internal class MonitorView(context: Context, private val model: RemoteModel) : View(context) {
+    private var mode = ScreenInput.Direct
+    private var aim: MonitorViewport.Point? = null
+    private var pressedMonitor: Int? = null
+    private val density = resources.displayMetrics.density
+    private val lensClip = Path()
+    private val finger = PointF()
+    private var magnifying = false
+    private val marker = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val cursor = Path().apply {
+        moveTo(0f, 0f); lineTo(1f, 16f); lineTo(5f, 12f); lineTo(8f, 19f)
+        lineTo(11f, 17.5f); lineTo(8f, 11f); lineTo(14f, 11f); close()
+    }
     private var frame: ScreenImage? = null
     private var fill = false
     private var resetZoom = 0
@@ -104,8 +120,25 @@ class MonitorView(context: Context, private val model: RemoteModel) : View(conte
     private val imageRect = RectF()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
-    fun display(next: ScreenImage?, crop: Boolean, reset: Int) {
-        if (next?.index != frame?.index || reset != resetZoom) viewport.reset()
+    fun display(next: ScreenImage?, crop: Boolean, reset: Int, input: ScreenInput) {
+        if (next?.index != frame?.index || reset != resetZoom) {
+            viewport.reset()
+            aim = null
+            magnifying = false
+            pressedMonitor = null
+        }
+        if (mode != input) {
+            mode = input
+            aim = null
+            magnifying = false
+            pressedMonitor = null
+        }
+        contentDescription = when (mode) {
+            ScreenInput.Direct -> "Remote monitor. Tap to click, pinch to zoom and drag to pan."
+            ScreenInput.Precision -> "Precision pointer. Drag to aim and tap the image to click."
+            ScreenInput.ViewOnly -> "Read-only monitor. Pinch to zoom and drag to pan."
+        }
+        isClickable = mode != ScreenInput.ViewOnly
         resetZoom = reset
         frame = next
         fill = crop
@@ -115,6 +148,11 @@ class MonitorView(context: Context, private val model: RemoteModel) : View(conte
     private fun updateViewport() {
         val image = frame?.image
         viewport.configure(width, height, image?.width ?: 0, image?.height ?: 0, fill)
+        updateAim()
+    }
+
+    private fun updateAim(dx: Float = 0f, dy: Float = 0f) {
+        if (mode == ScreenInput.Precision) aim = viewport.aim(aim, dx, dy)
         invalidate()
     }
 
@@ -126,7 +164,7 @@ class MonitorView(context: Context, private val model: RemoteModel) : View(conte
     private val zoom = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean {
             viewport.zoomAt(d.focusX, d.focusY, d.scaleFactor)
-            invalidate()
+            updateAim()
             return true
         }
     }).apply { isQuickScaleEnabled = false }
@@ -134,36 +172,117 @@ class MonitorView(context: Context, private val model: RemoteModel) : View(conte
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
         override fun onScroll(a: MotionEvent?, b: MotionEvent, dx: Float, dy: Float): Boolean {
-            if (!zoom.isInProgress) {
-                viewport.pan(-dx, -dy)
-                invalidate()
+            if (!zoom.isInProgress && (!multiTouch || b.pointerCount == 2)) {
+                if (!multiTouch && mode == ScreenInput.Precision) {
+                    finger.set(b.x, b.y)
+                    magnifying = true
+                    updateAim(-dx * .65f, -dy * .65f)
+                } else {
+                    viewport.pan(-dx, -dy)
+                    updateAim()
+                }
             }
             return true
         }
         override fun onSingleTapUp(e: MotionEvent): Boolean {
-            if (!multiTouch) tap = viewport.monitorPoint(e.x, e.y)
+            tap = target(e)
             return true
         }
-    })
+        override fun onLongPress(e: MotionEvent) {
+            val point = target(e) ?: return
+            if (model.live.value?.screenV2 == true && clickAt(point, "right")) {
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
+        }
+    }).apply { setOnDoubleTapListener(null) }
 
-    init {
-        contentDescription = "Remote monitor. Pinch to zoom, drag to pan and tap to click."
-        isClickable = true
+    private fun target(e: MotionEvent): MonitorViewport.Point? {
+        if (multiTouch || pressedMonitor != frame?.index || mode == ScreenInput.ViewOnly) return null
+        val location = viewport.monitorPoint(e.x, e.y) ?: return null
+        return aim ?: location
     }
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(Color.BLACK)
         imageRect.set(viewport.left, viewport.top, viewport.right, viewport.bottom)
-        frame?.let { canvas.drawBitmap(it.image, null, imageRect, paint) }
+        val picture = frame ?: return
+        canvas.drawBitmap(picture.image, null, imageRect, paint)
+        picture.pointer?.let { (x, y) ->
+            canvas.save()
+            canvas.clipRect(imageRect)
+            canvas.translate(imageRect.left + x * imageRect.width(), imageRect.top + y * imageRect.height())
+            canvas.scale(density, density)
+            marker.style = Paint.Style.FILL_AND_STROKE
+            marker.color = Color.BLACK
+            marker.strokeWidth = 2.5f
+            canvas.drawPath(cursor, marker)
+            marker.style = Paint.Style.FILL
+            marker.color = Color.WHITE
+            canvas.drawPath(cursor, marker)
+            canvas.restore()
+        }
+        aim?.let { point ->
+            val x = imageRect.left + point.x * imageRect.width()
+            val y = imageRect.top + point.y * imageRect.height()
+            crosshair(canvas, x, y, 12 * density)
+            if (magnifying) drawLens(canvas, picture.image, x, y)
+        }
+    }
+
+    private fun crosshair(canvas: Canvas, x: Float, y: Float, radius: Float) {
+        marker.style = Paint.Style.STROKE
+        repeat(2) { pass ->
+            marker.color = if (pass == 0) Color.BLACK else Color.rgb(156, 255, 203)
+            marker.strokeWidth = (if (pass == 0) 3.5f else 1.5f) * density
+            canvas.drawCircle(x, y, radius, marker)
+            canvas.drawLine(x - 6 * density, y, x + 6 * density, y, marker)
+            canvas.drawLine(x, y - 6 * density, x, y + 6 * density, marker)
+        }
+    }
+
+    // Magnify the already decoded image. No extra capture, pixel copy or network request.
+    private fun drawLens(canvas: Canvas, bitmap: Bitmap, x: Float, y: Float) {
+        val radius = min(54 * density, min(width, height) / 5f)
+        if (radius < 16 * density) return
+        val margin = radius + 12 * density
+        val cx = x.coerceIn(margin, width - margin)
+        val above = y - 1.65f * radius
+        val below = y + 1.65f * radius
+        val cy = when {
+            above < margin -> below
+            below > height - margin -> above
+            finger.y < y -> below
+            else -> above
+        }.coerceIn(margin, height - margin)
+        // When the finger is offset from the aim point, keep it out of the magnifier too.
+        val lx = if (hypot(finger.x - cx, finger.y - cy) < 1.5f * radius) {
+            (if (cx < width / 2f) cx + 2 * radius else cx - 2 * radius).coerceIn(margin, width - margin)
+        } else cx
+        lensClip.rewind()
+        lensClip.addCircle(lx, cy, radius, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(lensClip)
+        canvas.drawColor(Color.BLACK)
+        canvas.translate(lx, cy)
+        canvas.scale(2.5f, 2.5f)
+        canvas.translate(-x, -y)
+        canvas.drawBitmap(bitmap, null, imageRect, paint)
+        canvas.restore()
+        crosshair(canvas, lx, cy, radius)
     }
 
     override fun performClick(): Boolean {
         super.performClick()
-        val point = tap ?: viewport.monitorPoint(width / 2f, height / 2f)
+        val point = tap ?: aim ?: viewport.monitorPoint(width / 2f, height / 2f) ?: return false
         tap = null
+        return clickAt(point, "left")
+    }
+
+    private fun clickAt(point: MonitorViewport.Point, button: String): Boolean {
         val monitor = frame?.index ?: return false
-        if (point == null || (model.live.value?.permissions ?: 0) and 1 == 0) return false
-        model.command("point", "monitor", monitor, "x", (point.x * 10000).roundToInt(), "y", (point.y * 10000).roundToInt())
+        if (mode == ScreenInput.ViewOnly || (model.live.value?.permissions ?: 0) and 9 != 9 || model.screenPaused.value) return false
+        model.command("point", "monitor", monitor, "button", button,
+            "x", (point.x * 10000).roundToInt(), "y", (point.y * 10000).roundToInt())
         return true
     }
 
@@ -171,12 +290,15 @@ class MonitorView(context: Context, private val model: RemoteModel) : View(conte
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 tap = null
+                pressedMonitor = frame?.index
                 multiTouch = false
                 firstFinger.set(event.x, event.y)
                 tapCandidate = onTwoFingerTap != null
                 parent.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                magnifying = false
+                invalidate()
                 if (multiTouch || event.pointerCount != 2) tapCandidate = false
                 else secondFinger.set(event.getX(1), event.getY(1))
                 multiTouch = true
@@ -197,6 +319,9 @@ class MonitorView(context: Context, private val model: RemoteModel) : View(conte
         gestures.onTouchEvent(event)
         if (tap != null) performClick()
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            magnifying = false
+            invalidate()
+            pressedMonitor = null
             parent.requestDisallowInterceptTouchEvent(false)
         }
         return true

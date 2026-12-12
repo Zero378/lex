@@ -13,9 +13,11 @@ import org.json.JSONObject
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLHandshakeException
 
-data class Live(val name: String, val route: String, val permissions: Int)
+data class Live(val name: String, val route: String, val permissions: Int,
+                val screenV2: Boolean = false, val presenter: Boolean = false)
 data class Comparison(val pc: String, val code: String, val answer: CompletableDeferred<Boolean>)
-data class ScreenImage(val image: android.graphics.Bitmap, val monitors: List<String>, val index: Int)
+data class ScreenImage(val image: android.graphics.Bitmap, val monitors: List<String>, val index: Int,
+                       val pointer: Pair<Float, Float>? = null)
 
 private class OutputQueue {
     val signal = Channel<Unit>(Channel.CONFLATED)
@@ -46,6 +48,10 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
     val comparison = MutableStateFlow<Comparison?>(null)
     val clipboard = Channel<String>(Channel.BUFFERED)
     val image = MutableStateFlow<ScreenImage?>(null)
+    internal val streamStats = MutableStateFlow<StreamStats?>(null)
+    internal val screenPaused = MutableStateFlow(false)
+    internal val pingMs = MutableStateFlow<Long?>(null)
+    private val streamGeneration = java.util.concurrent.atomic.AtomicLong()
     val sensitivity = MutableStateFlow(prefs.getFloat("gain", 1.35f))
     @Volatile var session: Session? = null
         private set
@@ -146,7 +152,12 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
                             while (currentCoroutineContext().isActive) {
                                 val left = 1500 - (SystemClock.elapsedRealtime() - lastPing)
                                 if (left <= 0) {
-                                    update(s, link.request(Link.msg("ping"))); lastPing = SystemClock.elapsedRealtime(); continue
+                                    val sent = SystemClock.elapsedRealtime()
+                                    val reply = link.request(Link.msg("ping"))
+                                    lastPing = SystemClock.elapsedRealtime()
+                                    pingMs.value = lastPing - sent
+                                    update(s, reply)
+                                    continue
                                 }
                                 val cmd = queue.next()
                                 if (cmd == null) { withTimeoutOrNull(left) { queue.signal.receive() }; continue }
@@ -164,7 +175,10 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) { if (isActive) status.value = e.message ?: "Connection ended" }
             finally {
                 comparison.value = null; outbox = null; session = null; ctrl = null
-                files.disconnected(); live.value = null; image.value = null; busy.value = false
+                streamGeneration.incrementAndGet()
+                clearScreen()
+                pingMs.value = null
+                files.disconnected(); live.value = null; busy.value = false
             }
         }
     }
@@ -172,7 +186,8 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
         require(p.getString("route") == s.target.route) { "PC reported a different connection route" }
         val peer = s.pc.copy(name = p.getString("pc"), direct = p.optString("direct"), relay = p.optString("relay"), ticket = p.optString("ticket"))
         remember(peer)
-        live.value = Live(peer.name, s.target.route, p.getInt("permissions"))
+        live.value = Live(peer.name, s.target.route, p.getInt("permissions"),
+            p.optBoolean("screenV2"), p.optBoolean("presenter"))
         files.offers(s, p.optJSONArray("offers") ?: JSONArray())
     }
     fun command(op: String, vararg kv: Any) {
@@ -185,21 +200,65 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
         val closing = ctrl
         viewModelScope.launch(Dispatchers.IO) { runCatching { closing?.abort() } }
     }
-    suspend fun watch(options: () -> Pair<Int, Boolean>) = withContext(Dispatchers.IO) {
+    private fun clearScreen() {
+        image.value = null
+        streamStats.value = null
+        screenPaused.value = false
+    }
+
+    internal suspend fun watch(options: () -> ScreenOptions) = withContext(Dispatchers.IO) {
         val s = session ?: return@withContext
+        val generation = streamGeneration.incrementAndGet()
+        clearScreen()
+        val policy = StreamPolicy(s.target.route == "Local")
         val link = routes.lane(s, "screen")
         val closer = launch(start = CoroutineStart.UNDISPATCHED) {
             try { awaitCancellation() } finally { runCatching { link.abort() } }
         }
         try {
-            while (isActive && session === s) {
-                val (monitor, low) = options()
-                val m = link.request(Link.msg("frame", "monitor", monitor, "low", low))
-                val bytes = link.frame(2 * 1024 * 1024)
-                val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Invalid screen image")
-                ensureActive(); image.value = ScreenImage(bitmap, m.getJSONArray("monitors").strings(), m.getInt("monitor"))
+            var cached: ScreenImage? = null
+            var previousEdge = 0
+            var meter = PictureMeter(SystemClock.elapsedRealtime())
+            while (isActive && session === s && streamGeneration.get() == generation) {
+                val choice = options()
+                val edge = policy.edge(choice.quality)
+                val reuse = cached?.index == choice.monitor && previousEdge == edge
+                val start = SystemClock.elapsedRealtime()
+                val reply = link.picture(choice.monitor, choice.quality == Quality.Low, edge, reuse)
+                ensureActive()
+                if (session !== s || generation != streamGeneration.get()) break
+                val info = reply.header()
+                if (info.getString("op") == "paused") {
+                    screenPaused.value = true
+                    cached = null
+                    image.value = null
+                    streamStats.value = null
+                    meter = PictureMeter(SystemClock.elapsedRealtime())
+                    continue
+                }
+                val bytes = reply.jpeg()
+                val bitmap = if (bytes == null) checkNotNull(cached).image else {
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Invalid screen image")
+                }
+                val pointer = info.optJSONObject("pointer")?.let {
+                    it.getInt("x").coerceIn(0, 10000) / 10000f to it.getInt("y").coerceIn(0, 10000) / 10000f
+                }
+                cached = ScreenImage(bitmap, info.getJSONArray("monitors").strings(), info.getInt("monitor"), pointer)
+                previousEdge = edge
+                val now = SystemClock.elapsedRealtime()
+                val size = bytes?.size ?: 0
+                policy.delivered(choice.quality, size, now - start)
+                ensureActive()
+                if (session !== s || generation != streamGeneration.get()) break
+                meter.sample(size, now)?.let { streamStats.value = it }
+                screenPaused.value = false
+                image.value = cached
             }
-        } finally { closer.cancel(); link.close(); image.value = null }
+        } finally {
+            closer.cancel()
+            if (generation == streamGeneration.get()) clearScreen()
+            link.close()
+        }
     }
     override fun onCleared() { disconnect(); runCatching { ctrl?.abort() }; super.onCleared() }
 }

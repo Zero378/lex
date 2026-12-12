@@ -17,9 +17,20 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
     private readonly FileExchange files = new(store, desktop);
     public string Pin { get; } = Wire.Pin(certificate);
     public string? ActiveKey { get { lock (gate) return current?.Key; } }
+    // The local owner can pause all screen capture for this run, independently of the phone's permissions.
+    public volatile bool ScreenPaused;
+    private volatile int viewing = -1;
     public string Connection
     {
-        get { lock (gate) return current is { } s ? $"{Find(s.Key)?.Name} · {s.Route}" : "Disconnected"; }
+        get
+        {
+            lock (gate)
+            {
+                if (current is not { } s) return "Disconnected";
+                var screen = ScreenPaused ? " · Screen paused" : viewing < 0 ? "" : $" · Sharing monitor {viewing + 1}";
+                return $"{Find(s.Key)?.Name} · {s.Route}{screen}";
+            }
+        }
     }
 
     public void Pairing(bool open) { lock (gate) pairingUntil = open ? DateTime.UtcNow.AddMinutes(2) : DateTime.MinValue; }
@@ -78,7 +89,7 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
         var offers = p.Access.HasFlag(Access.Files) ? cfg.Offers.Where(o => o.Key == p.Key).Take(64)
             .Select(o => new { id = Wire.Hash(Path.GetFullPath(o.Path)), name = Path.GetFileName(o.Path), o.Delivery }).ToArray() : [];
         return new { op = "status", session = session.Id, pc = Environment.MachineName, route = session.Route.ToString(),
-            permissions = (int)p.Access, direct = p.Internet ? cfg.Direct : "", relay = p.Internet ? cfg.Relay : "",
+            screenV2 = true, presenter = true, permissions = (int)p.Access, direct = p.Internet ? cfg.Direct : "", relay = p.Internet ? cfg.Relay : "",
             ticket = p.Internet && cfg.Relay.Length > 0 ? cfg.RelayRoute : "", offers };
     }
 
@@ -165,7 +176,11 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
                     try { await files.Run(tls, key, transfer.Token); }
                     finally { lock (gate) transfers.Remove(transfer); }
                 }
-                else await Screen(tls, session, ct);
+                else
+                {
+                    try { await Screen(tls, session, ct); }
+                    finally { SetViewing(-1); }
+                }
             }
             finally { slots.Release(); }
         }
@@ -212,8 +227,19 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
         }
     }
 
+    private void SetViewing(int monitor)
+    {
+        if (viewing == monitor) return;
+        viewing = monitor;
+        desktop.Status(monitor < 0 ? "Screen sharing stopped" : $"Sharing monitor {monitor + 1}");
+    }
+
     private async Task Screen(Stream s, Session session, CancellationToken ct)
     {
+        // Reuse is scoped to one authenticated screen stream. A new stream always starts with a full picture.
+        byte[]? previous = null;
+        var identity = (Index: -1, Name: "", Edge: 0);
+        int repeats = 0;
         while (!ct.IsCancellationRequested)
         {
             var m = await s.Read(ct);
@@ -222,10 +248,32 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
             var monitors = desktop.Monitors();
             if (monitors.Length == 0) throw new IOException("No monitors available");
             int monitor = Math.Clamp(m.Int("monitor"), 0, monitors.Length - 1);
-            byte[] jpeg = desktop.Capture(monitor, m.Flag("low"));
-            await s.Send(new { op = "frame", monitor, monitors }, ct);
-            await Wire.WriteFrame(s, jpeg, ct);
-            await Task.Delay(m.Flag("low") ? 750 : 90, ct);
+            bool low = m.Flag("low");
+            var quality = PictureQuality.Select(low, m.Int("edge"));
+            var next = (monitor, monitors[monitor], quality.Edge);
+            var picture = ScreenPaused ? null : desktop.Capture(monitor, quality);
+            if (picture is null || ScreenPaused)
+            {
+                previous = null;
+                repeats = 0;
+                SetViewing(-1);
+                if (!m.Flag("screenV2")) throw new IOException("Screen sharing paused on the PC");
+                await s.Send(new { op = "paused" }, ct);
+                await Task.Delay(500, ct);
+                continue;
+            }
+            SetViewing(monitor);
+            bool same = m.Flag("reuse") && identity == next && previous is not null &&
+                picture.Jpeg.AsSpan().SequenceEqual(previous);
+            await s.Send(new { op = "frame", monitor, monitors, quality.Edge, picture.Pointer, same }, ct);
+            if (!same)
+            {
+                await Wire.WriteFrame(s, picture.Jpeg, ct);
+                previous = picture.Jpeg;
+                identity = next;
+            }
+            repeats = same ? Math.Min(4, repeats + 1) : 0;
+            await Task.Delay(low ? 750 : repeats >= 4 ? 220 : 90, ct);
         }
     }
 }

@@ -3,6 +3,7 @@ package dev.lex.remote
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -23,6 +24,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
+private enum class FileOrder(val title: String) { Name("Name"), Large("Largest first"), Small("Smallest first") }
+
 @Composable
 fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: Modifier = Modifier) {
     val files = m.files
@@ -36,81 +39,156 @@ fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: M
     val visible = jobs.filter { it.pin.isBlank() || it.pin == pin }
     val (pending, completed) = visible.partition { it.state != "Done" }
     val history = completed.asReversed()
+    var query by rememberSaveable(pin) { mutableStateOf("") }
+    var order by rememberSaveable(pin) { mutableStateOf(FileOrder.Name) }
+    var sorting by remember { mutableStateOf(false) }
+    var choosing by remember(pin) { mutableStateOf(false) }
+    var selected by remember(pin) { mutableStateOf(emptySet<String>()) }
+    val queued = pending.filterNot { it.upload }.mapTo(hashSetOf()) { it.remote }
+    val result = remember(shared, query, order) {
+        val matches = shared.filter { it.name.contains(query.trim(), ignoreCase = true) }
+        when (order) {
+            FileOrder.Name -> matches.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            FileOrder.Large -> matches.sortedByDescending { it.size }
+            FileOrder.Small -> matches.sortedBy { it.size }
+        }
+    }
+    val picked = remember(shared, selected, queued) { shared.filter { it.id in selected && it.id !in queued } }
+    fun finishSelection() {
+        selected = emptySet()
+        choosing = false
+    }
+    BackHandler(enabled = choosing) { finishSelection() }
     val destination = remember(folder) {
         if (folder.isBlank()) "" else runCatching {
             DocumentsContract.getTreeDocumentId(Uri.parse(folder)).substringAfter(':').ifBlank { "Storage root" }
         }.getOrDefault("Selected folder")
     }
     LaunchedEffect(pin) { files.refresh() }
-    LazyColumn(modifier = modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp)) {
-        item {
-            Button(onClick = choose, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("Send files to PC")
-            }
-            Spacer(Modifier.height(8.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    Modifier.clickable(onClickLabel = "Choose receive folder", onClick = dest).padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(painterResource(R.drawable.ic_folder), null, tint = MaterialTheme.colorScheme.primary)
-                    Column(Modifier.weight(1f)) {
-                        Text("Phone receive folder", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(destination.ifBlank { "Choose a folder" }, style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    Icon(painterResource(R.drawable.ic_arrow), null, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-        if (pending.isNotEmpty()) {
-            item { SectionHeading("Transfer queue") }
-            items(pending, key = { "transfer-" + it.id }) { job -> TransferRow(job, files, dest) }
-        }
-        item {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Files on PC", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold)
-                TextButton(enabled = !loading, onClick = files::refresh) { Text("Refresh") }
-            }
-            when {
-                loading -> LinearProgressIndicator(Modifier.fillMaxWidth().semantics { contentDescription = "Loading files on PC" })
-                error.isNotBlank() -> Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                shared.isEmpty() -> Text("Choose a shared folder in Lex on Windows to browse its files here.",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        items(shared, key = { "shared-" + it.id }) { file ->
-            val inQueue = pending.any { !it.upload && it.remote == file.id }
-            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                    Text(displaySize(file.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                TextButton(onClick = { files.get(file) }, enabled = !inQueue,
-                    modifier = Modifier.semantics { contentDescription = "Retrieve " + file.name }) {
-                    Text(if (inQueue) "In queue" else "Retrieve")
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        }
-        if (history.isNotEmpty()) {
+    Column(modifier.fillMaxSize()) {
+        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(18.dp)) {
             item {
-                Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Recent transfers (" + history.size + ")", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = { historyOpen = !historyOpen }) { Text(if (historyOpen) "Hide" else "Show") }
+                Button(onClick = choose, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("Send files to PC")
+                }
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        Modifier.clickable(onClickLabel = "Choose receive folder", onClick = dest).padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(painterResource(R.drawable.ic_folder), null, tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f)) {
+                            Text("Phone receive folder", style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(destination.ifBlank { "Choose a folder" }, style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(painterResource(R.drawable.ic_arrow), null, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
-            if (historyOpen) items(history, key = { "history-" + it.id }) { job -> TransferRow(job, files, dest) }
+            if (pending.isNotEmpty()) {
+                item { SectionHeading("Transfer queue") }
+                items(pending, key = { "transfer-" + it.id }) { job -> TransferRow(job, files, dest) }
+            }
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Files on PC", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold)
+                    if (shared.isNotEmpty() || choosing) {
+                        TextButton(onClick = { if (choosing) finishSelection() else choosing = true }) {
+                            Text(if (choosing) "Done" else "Select")
+                        }
+                    }
+                    TextButton(enabled = !loading, onClick = files::refresh) { Text("Refresh") }
+                }
+                if (shared.isNotEmpty()) {
+                    OutlinedTextField(query, { query = it }, label = { Text("Search PC files") },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp), shape = RoundedCornerShape(12.dp),
+                        singleLine = true, trailingIcon = {
+                            Box {
+                                IconButton(onClick = { sorting = true }) {
+                                    Icon(painterResource(R.drawable.ic_sliders), "Sort PC files")
+                                }
+                                DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
+                                    FileOrder.entries.forEach { option ->
+                                        DropdownMenuItem(text = { Text(option.title) },
+                                            trailingIcon = { RadioButton(selected = order == option, onClick = null) },
+                                            onClick = { order = option; sorting = false })
+                                    }
+                                }
+                            }
+                        })
+                    if (result.isEmpty()) Text("No matching files", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                when {
+                    loading -> LinearProgressIndicator(Modifier.fillMaxWidth().semantics { contentDescription = "Loading files on PC" })
+                    error.isNotBlank() -> Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    shared.isEmpty() -> Text("Choose a shared folder in Lex on Windows to browse its files here.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            items(result, key = { "shared-" + it.id }) { file ->
+                val inQueue = file.id in queued
+                val checked = file.id in selected && !inQueue
+                val pick = {
+                    selected = if (checked) selected - file.id else selected + file.id
+                }
+                val toggle = if (choosing && !inQueue) Modifier.clickable(onClick = pick) else Modifier
+                Row(Modifier.fillMaxWidth().then(toggle).padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                        Text(displaySize(file.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (choosing && !inQueue) {
+                        Checkbox(checked = checked, onCheckedChange = { pick() },
+                            modifier = Modifier.semantics { contentDescription = "Select " + file.name })
+                    } else {
+                        TextButton(onClick = { files.retrieve(pin, setOf(file.id)) }, enabled = !inQueue,
+                            modifier = Modifier.semantics { contentDescription = "Retrieve " + file.name }) {
+                            Text(if (inQueue) "In queue" else "Retrieve")
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+            if (history.isNotEmpty()) {
+                item {
+                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Recent transfers (" + history.size + ")", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { historyOpen = !historyOpen }) { Text(if (historyOpen) "Hide" else "Show") }
+                    }
+                }
+                if (historyOpen) items(history, key = { "history-" + it.id }) { job -> TransferRow(job, files, dest) }
+            }
+        }
+        if (choosing) {
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val available = result.filter { it.id !in queued }.map { it.id }
+                    val all = available.isNotEmpty() && selected.containsAll(available)
+                    TextButton(enabled = available.isNotEmpty(), onClick = {
+                        selected = if (all) selected - available.toSet() else selected + available
+                    }) { Text(if (all) "Clear shown" else "Select shown") }
+                    Button(enabled = picked.isNotEmpty() && !loading, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        onClick = {
+                            files.retrieve(pin, picked.mapTo(hashSetOf()) { it.id })
+                            finishSelection()
+                        }) {
+                        Text("Retrieve " + picked.size + if (picked.isEmpty()) "" else " · " + displaySize(picked.sumOf { it.size }))
+                    }
+                }
+            }
         }
     }
 }

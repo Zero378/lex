@@ -10,8 +10,8 @@ android {
         applicationId = "dev.lex.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
     buildFeatures { compose = true }
     testOptions { unitTests.isIncludeAndroidResources = true }
@@ -34,6 +34,9 @@ dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("org.conscrypt:conscrypt-android:2.10.0")
 }
+
+// Leave room for the instrumented Android 15 runtime and the Compose activity tests.
+tasks.withType<Test>().configureEach { maxHeapSize = "1g" }
 
 // Android native libraries cannot load in the desktop JVM used by Robolectric.
 configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {

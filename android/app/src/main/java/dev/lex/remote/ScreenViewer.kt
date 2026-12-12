@@ -4,8 +4,12 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -13,7 +17,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -33,21 +40,47 @@ import kotlinx.coroutines.delay
 fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val frame by m.image.collectAsState()
     var monitor by rememberSaveable { mutableIntStateOf(0) }
-    var low by rememberSaveable { mutableStateOf(false) }
-    var fill by rememberSaveable { mutableStateOf(false) }
+    val live by m.live.collectAsState()
+    val paused by m.screenPaused.collectAsState()
+    val canControl = (live?.permissions ?: 0) and 1 != 0
+    val advanced = live?.screenV2 == true
+    val profile = m.session?.let { "display.${it.pc.pin}.${it.target.route}" }
+    var quality by rememberSaveable(profile) {
+        val saved = profile?.let { m.prefs.getString("$it.quality", null) }
+        mutableStateOf(Quality.entries.find { it.name == saved && (advanced || it != Quality.Detail) } ?: Quality.Auto)
+    }
+    var input by rememberSaveable(profile) {
+        val saved = profile?.let { m.prefs.getString("$it.input", null) }
+        mutableStateOf(ScreenInput.entries.find { it.name == saved } ?: ScreenInput.Direct)
+    }
+    val mode = if (canControl && !paused) input else ScreenInput.ViewOnly
+    var showInput by remember { mutableStateOf(false) }
+    var typing by remember { mutableStateOf(false) }
+    var showStats by rememberSaveable { mutableStateOf(false) }
+    var fill by rememberSaveable(profile) {
+        mutableStateOf(profile != null && m.prefs.getBoolean("$profile.fill", false))
+    }
+    LaunchedEffect(profile, quality, input, fill) {
+        if (profile != null) m.prefs.edit().putString("$profile.quality", quality.name)
+            .putString("$profile.input", input.name).putBoolean("$profile.fill", fill).apply()
+    }
     var showMenu by remember { mutableStateOf(false) }
     var controlsVisible by remember(fullScreen) { mutableStateOf(true) }
     var resetZoom by remember { mutableIntStateOf(0) }
     var attempt by remember { mutableIntStateOf(0) }
     var problem by remember { mutableStateOf("") }
-    val options by rememberUpdatedState(monitor to low)
+    val options by rememberUpdatedState(ScreenOptions(monitor, quality))
+    LaunchedEffect(frame?.monitors) {
+        frame?.let { if (monitor !in it.monitors.indices) monitor = it.index }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     BackHandler(enabled = fullScreen) { onFullScreenChange(false) }
     FullScreenWindow(fullScreen)
     val accessibility = LocalAccessibilityManager.current
-    LaunchedEffect(fullScreen, controlsVisible, showMenu, accessibility) {
-        if (fullScreen && controlsVisible && !showMenu) {
+    val popup = showMenu || showInput || typing
+    LaunchedEffect(fullScreen, controlsVisible, popup, accessibility) {
+        if (fullScreen && controlsVisible && !popup) {
             delay(accessibility?.calculateRecommendedTimeoutMillis(5000, containsText = true, containsControls = true) ?: 5000)
             controlsVisible = false
         }
@@ -67,16 +100,19 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
         }
     }
 
-    Box(modifier.background(Color.Black)) {
+    Box(modifier.clipToBounds().background(Color.Black)) {
         AndroidView(
             factory = { MonitorView(it, m) },
             update = { view ->
-                view.display(frame, fill, resetZoom)
+                view.display(if (paused) null else frame, fill, resetZoom, if (typing) ScreenInput.ViewOnly else mode)
                 view.onTwoFingerTap = if (fullScreen) ({ controlsVisible = !controlsVisible }) else null
             },
             modifier = Modifier.fillMaxSize()
         )
-        if (problem.isNotEmpty()) {
+        if (paused) {
+            Text("Screen sharing paused on the PC", Modifier.align(Alignment.Center).padding(24.dp),
+                color = Color.White, style = MaterialTheme.typography.titleMedium)
+        } else if (problem.isNotEmpty()) {
             Surface(
                 modifier = Modifier.align(Alignment.Center).padding(16.dp),
                 shape = MaterialTheme.shapes.medium
@@ -90,8 +126,18 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
             CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp))
         }
 
+        if (showStats && !paused) frame?.let {
+            StreamInfo(m, it, Modifier.align(Alignment.BottomStart).displayCutoutPadding())
+        }
+        if (typing && mode != ScreenInput.ViewOnly) QuickKeyboard(m) { typing = false }
+        LaunchedEffect(mode) {
+            if (mode == ScreenInput.ViewOnly) {
+                typing = false
+                showInput = false
+            }
+        }
         // Keep the title bar and window buttons reachable without sending a PC click to reveal controls.
-        if (!controlsVisible) return@Box
+        if (!controlsVisible || typing) return@Box
         Row(
             modifier = Modifier.align(if (fullScreen) Alignment.TopCenter else Alignment.TopEnd)
                 .then(if (fullScreen) Modifier.displayCutoutPadding() else Modifier)
@@ -107,9 +153,18 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
                     DropdownMenuItem(text = { Text("Fill display") },
                         trailingIcon = { RadioButton(selected = fill, onClick = null) },
                         onClick = { fill = true; resetZoom++; showMenu = false })
-                    DropdownMenuItem(text = { Text("Low data") },
-                        trailingIcon = { Checkbox(checked = low, onCheckedChange = null) },
-                        onClick = { low = !low; showMenu = false })
+                    HorizontalDivider()
+                    Quality.entries.forEach { option ->
+                        if (advanced || option != Quality.Detail) {
+                            val title = if (!advanced && option == Quality.Auto) "Standard" else option.title
+                            DropdownMenuItem(text = { Text(title) },
+                                trailingIcon = { RadioButton(selected = quality == option, onClick = null) },
+                                onClick = { quality = option; showMenu = false })
+                        }
+                    }
+                    DropdownMenuItem(text = { Text("Stream stats") },
+                        trailingIcon = { Checkbox(checked = showStats, onCheckedChange = null) },
+                        onClick = { showStats = !showStats; showMenu = false })
                     frame?.let { current ->
                         HorizontalDivider()
                         current.monitors.forEachIndexed { index, _ ->
@@ -121,14 +176,32 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
                     }
                 }
             }
+            Box {
+                TextButton(enabled = canControl && !paused, onClick = { showInput = true }) { Text(mode.title) }
+                DropdownMenu(expanded = showInput, onDismissRequest = { showInput = false }) {
+                    ScreenInput.entries.forEach { choice ->
+                        DropdownMenuItem(text = { Text(choice.title) },
+                            trailingIcon = { RadioButton(selected = mode == choice, onClick = null) },
+                            onClick = { input = choice; showInput = false })
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(enabled = mode != ScreenInput.ViewOnly, text = { Text("Quick keyboard") },
+                        onClick = { showInput = false; typing = true })
+                }
+            }
             TextButton(onClick = { onFullScreenChange(!fullScreen) }) {
                 Text(if (fullScreen) "Exit full screen" else "Full screen")
             }
         }
-        if (fullScreen) {
-            Text("Tap with two fingers to show or hide controls",
+        if (fullScreen || mode == ScreenInput.Precision) {
+            val hint = when {
+                mode == ScreenInput.Precision -> "Drag to aim · Tap to click" + if (advanced) " · Hold to right-click" else ""
+                else -> "Tap with two fingers to show or hide controls"
+            }
+            Text(hint,
                 style = MaterialTheme.typography.labelLarge, color = Color.White,
-                modifier = Modifier.align(Alignment.BottomCenter).displayCutoutPadding().padding(12.dp)
+                modifier = Modifier.align(Alignment.BottomCenter).displayCutoutPadding()
+                    .padding(bottom = if (showStats) 46.dp else 12.dp).padding(horizontal = 12.dp)
                     .background(Color.Black.copy(alpha = .78f), RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp))
         }
@@ -166,4 +239,51 @@ private tailrec fun Context.activity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.activity()
     else -> null
+}
+
+@Composable private fun StreamInfo(m: RemoteModel, frame: ScreenImage, modifier: Modifier) {
+    val stats by m.streamStats.collectAsState()
+    val ping by m.pingMs.collectAsState()
+    val context = LocalContext.current
+    val parts = listOfNotNull(
+        "${frame.image.width} × ${frame.image.height}",
+        stats?.let { "%.1f images/s".format(it.imagesPerSecond) },
+        stats?.let { Formatter.formatShortFileSize(context, it.jpegBytesPerSecond) + "/s JPEG" },
+        ping?.let { "Ping ${it} ms" }
+    )
+    Text(parts.joinToString("  ·  "), style = MaterialTheme.typography.labelSmall, color = Color.White,
+        modifier = modifier.padding(8.dp).background(Color.Black.copy(alpha = .8f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 6.dp))
+}
+
+@Composable private fun QuickKeyboard(m: RemoteModel, close: () -> Unit) {
+    var value by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    BackHandler(onBack = close)
+    Box(Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .28f))
+            .clickable(onClickLabel = "Dismiss keyboard", onClick = close))
+        Surface(Modifier.align(Alignment.BottomCenter).displayCutoutPadding().widthIn(max = 560.dp),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value, { if (it.length <= 4096) value = it },
+                        label = { Text("Type on PC") }, modifier = Modifier.weight(1f).focusRequester(focus),
+                        shape = RoundedCornerShape(12.dp), maxLines = 3)
+                    Button(enabled = value.isNotEmpty(), onClick = {
+                        m.command("text", "text", value)
+                        close()
+                    }) { Text("Send text") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    listOf("Esc", "Backspace", "Enter").forEach { key ->
+                        TextButton(onClick = { m.command("key", "key", key) }) { Text(key) }
+                    }
+                    TextButton(onClick = close) { Text("Close") }
+                }
+            }
+        }
+    }
+    LaunchedEffect(focus) { focus.requestFocus() }
 }

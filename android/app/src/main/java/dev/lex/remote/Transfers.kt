@@ -34,6 +34,16 @@ data class Transfer(val id: String, val pin: String, val name: String, val uploa
 }
 data class Listing(val id: String, val name: String, val size: Long)
 
+// Resolve selected opaque IDs against the active PC's current listing at the time of confirmation.
+internal fun planRetrieval(pin: String, selected: Set<String>, shared: List<Listing>,
+                           jobs: List<Transfer>, folder: String): List<Transfer> {
+    val queued = jobs.filter { it.pin == pin && !it.upload && it.state != "Done" }.mapTo(hashSetOf()) { it.remote }
+    return shared.filter { it.id in selected && queued.add(it.id) }.map {
+        Transfer(UUID.randomUUID().toString(), pin, it.name, false, remote = it.id, dest = folder, size = it.size,
+            state = if (folder.isEmpty()) "Choose folder" else "Queued")
+    }
+}
+
 class Transfers(private val app: Context, private val scope: CoroutineScope, private val routes: Routes,
                 private val session: () -> Session?, private val notice: (String) -> Unit) {
     private val prefs = app.getSharedPreferences("lex.files", 0)
@@ -149,7 +159,14 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
             state = if (folder.value.isEmpty()) "Choose folder" else "Queued", delivery = delivery))
         drain()
     }
-    fun get(item: Listing) { session()?.let { enqueue(it, item.id, item.name, "") } }
+    @Synchronized fun retrieve(pin: String?, selected: Set<String>) {
+        val s = session() ?: return
+        if (pin != s.pc.pin) return
+        val batch = planRetrieval(pin, selected, listing.value, jobs.value, folder.value)
+        if (batch.isEmpty()) return
+        save(jobs.value + batch)
+        drain()
+    }
     @Synchronized fun refresh() { val s = session() ?: return
         if (listingBusy.value) return
         listingBusy.value = true

@@ -7,5 +7,6 @@ Lex connects an Android phone to its owner’s interactive Windows desktop. Firs
 - **Exchange files** Share one or more Android documents or photos. Drop files on the Windows window or select a PC folder to make its files available remotely. Choose a receive location, inspect progress and conflicts, cancel or reconnect to resume, and verify SHA-256 before publishing the received file.
 - **Before leaving home** Choose each phone’s permissions and enable internet access on the PC. The phone remembers approved routes. Prefer a reachable direct endpoint and fall back to a self-hosted encrypted relay. Display the active route on both devices.
 - **While connected** View and switch monitors, zoom and click the image, select a low-data profile, and explicitly send or receive clipboard text. The owner can end the current session or erase trust in a phone.
+- **Small-screen work** Use a precision magnifier or direct touch, type without leaving the monitor and choose adaptive or fixed image quality. The PC owner can pause sharing while a download continues. Search and retrieve groups of shared files, or run a slide presentation from the phone.
 
 The PC companion runs in the signed-in desktop session. The PC must be awake. The owner controls which files and capabilities are available.

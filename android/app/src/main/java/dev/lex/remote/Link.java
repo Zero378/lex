@@ -159,6 +159,24 @@ public final class Link implements Closeable {
         return result;
     }
     public JSONObject request(JSONObject message) throws Exception { send(message); return read(); }
+    public record Picture(JSONObject header, byte[] jpeg) { }
+
+    // Only advertise a reusable picture while this channel still owns the matching decoded image.
+    public Picture picture(int monitor, boolean low, int edge, boolean reuse) throws Exception {
+        JSONObject header = request(msg("frame", "monitor", monitor, "low", low, "edge", edge,
+            "screenV2", true, "reuse", reuse));
+        String op = header.getString("op");
+        if (op.equals("paused")) return new Picture(header, null);
+        if (!op.equals("frame")) throw new IOException("Unexpected screen reply");
+        int actual = header.getInt("monitor");
+        if (actual < 0 || actual >= header.getJSONArray("monitors").length()) throw new IOException("Invalid monitor");
+        if (header.optBoolean("same")) {
+            if (!reuse || actual != monitor) throw new IOException("Missing previous desktop picture");
+            return new Picture(header, null);
+        }
+        return new Picture(header, frame(2 * 1024 * 1024));
+    }
+
     @Override public void close() throws IOException { socket.close(); }
     /** Interrupt a blocked read or write, including one inside a nested relay TLS stream. */
     public void abort() throws IOException { transport.close(); }

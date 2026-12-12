@@ -38,6 +38,19 @@ public sealed class Store(Settings initial, Action<Settings> persist)
     }
 }
 
+public record ScreenPointer(int X, int Y);
+public record ScreenCapture(byte[] Jpeg, ScreenPointer? Pointer);
+public readonly record struct PictureQuality(int Edge, long JpegQuality)
+{
+    // Clients select a preset. They cannot request arbitrary allocations on the PC.
+    public static PictureQuality Select(bool low, int edge) => (low ? 640 : edge) switch {
+        640 => new(640, 35),
+        960 => new(960, 50),
+        1920 => new(1920, 80),
+        _ => new(1280, 65)
+    };
+}
+
 public interface IDesktop
 {
     Task<bool> ConfirmPair(string name, string code, CancellationToken ct);
@@ -45,7 +58,7 @@ public interface IDesktop
     void Release();
     Task<string> Clipboard(bool read, string value, CancellationToken ct);
     string[] Monitors();
-    byte[] Capture(int monitor, bool low);
+    ScreenCapture Capture(int monitor, PictureQuality quality);
     void Status(string message);
     void Progress(string name, long bytes, long total);
 }

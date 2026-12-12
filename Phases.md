@@ -4,5 +4,6 @@
 2. **Keyboard and files** Add held-input cleanup, Unicode and shortcuts, Android share intents, Windows file drops, independent file connections, destination selection, conflict handling and restartable verified transfers. Interrupt a 1 GiB transfer and compare both full-file hashes.
 3. **Internet access** Add per-phone authorization, direct addresses, authenticated relay registration, end-to-end pinning and route display. Exercise forced relay, loss of the control stream, and revocation during an active session.
 4. **Screen and desktop controls** Add monitor capture, mapped clicks, zoom, low-data capture, manual clipboard exchange, and media keys. Validate permissions independently. The final hardware gate is a screen view and file retrieval from mobile data.
+5. **Precision and bandwidth** Add local aiming, adaptive image delivery, PC-controlled screen pause, batch retrieval and presentation controls. Validate cache invalidation, mixed versions and revocation across three active connections.
 
 Build and installation commands are in the [README](README.md). The [verification record](TESTING.md) lists the checks completed in the isolated LAN and the remaining physical-device tests.

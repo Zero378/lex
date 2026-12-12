@@ -4,7 +4,7 @@ Use an Android phone as a touchpad and keyboard for your Windows PC. A local ses
 
 ## Install the builds
 
-**Lex 0.2.0** works with existing pairings. Update both apps for the upload improvements. The [verification record](TESTING.md) includes SHA-256 checksums and test results.
+**Lex 0.3.0** keeps your existing pairing. Update both apps for adaptive screen quality, the Windows pointer, right-click and the full set of presentation keys. The [verification record](TESTING.md) includes SHA-256 checksums and test results.
 
 ### Android phone
 
@@ -38,6 +38,14 @@ adb install -r '.\out\android\Lex.apk'
 adb shell am start -n dev.lex.remote/.MainActivity
 ~~~
 
+## New in 0.3.0
+
+[Read the design research](Research.md) for the touch interaction findings, protocol choices, comparison with other apps and additional screenshots.
+
+![Precision mode with an offset magnifier](docs/images/precision.png)
+
+*Simulated Android screen with a sample schedule and illustrative stream statistics.*
+
 ## Pair and move the cursor offline
 
 1. Connect both devices to the same LAN, or turn on your phone’s Wi-Fi hotspot and connect the PC to it. For the WAN-unplugged test, leave the router powered and unplug its internet cable.
@@ -64,9 +72,13 @@ Each new phone starts with input access. Select the phone in **Devices**, choose
 | Mouse and keyboard | Tap to click, tap twice to double-click, tap with two fingers to right-click, slide two fingers to scroll, or hold and drag. Tap the sliders beside **Right click** to adjust **Sensitivity**. In **Keyboard**, enter Unicode text and tap **Send text**. Tap a modifier to hold it and tap again to release it. |
 | Send files to Windows | Enable **Send and retrieve files**. Choose **Lex** in Android’s Share menu or use **Files → Send files to PC**. Windows saves to the folder shown in **Files → Receive on this PC**. |
 | Retrieve files on Android | On the phone, choose **Files → Phone receive folder** and select a writable subfolder that supports renaming. Drop files onto the companion window to offer them to the connected or selected phone. To browse later, choose **Choose shared folder…** on Windows, then **Refresh** and **Retrieve** on the phone. |
+| Retrieve a batch | In **Files on PC**, search by name or extension. The sliders sort by name or size. Tap **Select**, tick files or use **Select shown**. Selections survive changes to the search. Review the combined size and tap **Retrieve**. **Done** exits selection without downloading. |
 | Manage a transfer | On Android, **Files** shows preparation, direction, bytes, transfer rate when available, and verification. Use **Cancel** to stop a transfer, then **Resume** to continue or **Dismiss** to clear it. Canceling during preparation discards the staged copy. Use **Replace file** to approve an overwrite. Reconnect to resume interrupted jobs. Expand **Recent transfers** for completed items, which show **Verified** after SHA-256 verification. On Windows, **Files → Transfer activity** shows the file, byte count and percentage, with **Pause active transfers** underneath. |
 | View a monitor | Enable **View screen**, then open **Screen**. Tap **Full screen** for landscape. Tap with two fingers to bring back the hidden controls. **Display → Fill display** removes the black bars by cropping the edges. See [Full-screen controls](#full-screen-controls) for zoom and monitor selection. |
+| Present slides | Focus your slide deck on the PC, then open **Controls → Presentation remote**. **Start show** sends F5 and starts the phone timer. Use the arrows to navigate, **Black slide** to send B and **End show** to send Esc. The active Windows app determines what those keys do. Leaving the remote closes its timer. |
 | Clipboard and playback | In **Controls**, explicitly copy text from the PC or send phone clipboard text after enabling **Share clipboard**. Input access enables volume and playback buttons. |
+
+**Devices → Pause screen sharing for all phones** stops sending new pictures until you uncheck it or restart the companion. The phone clears its viewer when the pause reply arrives. File, input and clipboard permissions stay active.
 
 **Disconnect session** ends the current session, including its file and screen connections. **Revoke phone** also removes the phone’s trust. Windows releases injected keys and mouse buttons on disconnect or after the idle timeout for a silent link failure.
 
@@ -77,8 +89,11 @@ Changing the receive or shared folder in Windows ends the current session. Recon
 Open **Screen → Full screen**. The app rotates to landscape and hides the controls after a few seconds. A two-finger tap shows or hides them. Use Android Back or **Exit full screen** to return.
 
 - **Display → Fit entire screen** shows the whole desktop. **Fill display** uses the full phone screen while preserving the monitor’s proportions. Reselect either mode to reset zoom.
-- Pinch to zoom, drag to pan and tap the image to click. Clicking requires input permission. Tapping a black border does nothing.
-- Choose another monitor from **Display**. **Low data** reduces image size, JPEG quality and refresh rate.
+- **Touch** lets you tap the image to click and hold to right-click. Pinch to zoom and drag to pan. Tapping a black border does nothing.
+- **Touch → Precision** lets you move a green crosshair by dragging. The magnifier appears during the drag. Lift your finger, then tap anywhere on the image to click at the crosshair. Hold to right-click. Use two fingers to pan while zoomed. The white arrow shows the last visible Windows pointer on this monitor.
+- Use the current input menu (**Touch** or **Precision**) to open **Quick keyboard** without leaving the picture. **View only** disables clicks and typing in this viewer. The PC still enforces its permission settings.
+- **Display** lets you switch monitors and select **Auto** for adaptive image quality, **High detail** for fine text or **Low data** for a smaller picture and lower refresh rate. Lex remembers the quality, fit and input choices separately for each PC and connection route.
+- **Display → Stream stats** shows resolution, new images per second, JPEG traffic and the latest control ping. A still desktop can show zero new images while Lex continues checking for changes.
 
 ## Connect over mobile data
 
@@ -102,6 +117,7 @@ On Linux or macOS, use `./android/gradlew -p android :app:assembleDebug :app:lin
 
 ## Project and test records
 
+- [Design research and screenshots](Research.md)
 - [Product requirements](PRD.md)
 - [Architecture and protocol](Architecture.md)
 - [Delivery milestones](Phases.md)

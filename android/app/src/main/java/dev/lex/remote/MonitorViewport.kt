@@ -82,6 +82,16 @@ internal class MonitorViewport {
 
     data class Point(val x: Float, val y: Float)
 
+    // The reticle lives in monitor coordinates so resolution changes never move its target.
+    fun aim(previous: Point?, dx: Float = 0f, dy: Float = 0f): Point? {
+        if (drawnWidth <= 0f || drawnHeight <= 0f) return null
+        val x = ((previous?.x ?: centerX) * drawnWidth + left + dx)
+            .coerceIn(max(0f, left), min(viewWidth.toFloat(), right))
+        val y = ((previous?.y ?: centerY) * drawnHeight + top + dy)
+            .coerceIn(max(0f, top), min(viewHeight.toFloat(), bottom))
+        return Point(((x - left) / drawnWidth).coerceIn(0f, 1f), ((y - top) / drawnHeight).coerceIn(0f, 1f))
+    }
+
     fun monitorPoint(x: Float, y: Float): Point? {
         if (drawnWidth <= 0f || drawnHeight <= 0f || x < 0f || x >= viewWidth || y < 0f || y >= viewHeight) return null
         if (x < left || x >= right || y < top || y >= bottom) return null

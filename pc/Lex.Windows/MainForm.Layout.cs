@@ -108,6 +108,12 @@ internal sealed partial class MainForm
         phones.Format += (_, e) => { if (e.ListItem is Peer p) e.Value = p.Name; };
         phones.SelectedIndexChanged += (_, _) => ShowPeer();
         phones.Dock = DockStyle.Top; devices.Controls.Add(phones);
+        var pauseScreen = new CheckBox { Text = "Pause screen sharing for all phones", AutoSize = true };
+        pauseScreen.CheckedChanged += (_, _) => {
+            host.ScreenPaused = pauseScreen.Checked;
+            Report(pauseScreen.Checked ? "Screen paused. Other permissions remain active." : "Screen sharing is available to authorized phones.");
+        };
+        devices.Controls.Add(pauseScreen);
         page.Controls.Add(devices);
         foreach (var (access, label) in new[] { (Access.Input, "Mouse, keyboard and media"), (Access.Files, "Send and retrieve files"),
                      (Access.Clipboard, "Share clipboard"), (Access.Screen, "View screen") })

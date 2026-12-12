@@ -128,7 +128,7 @@ class MainActivity : ComponentActivity() {
                             Page.Keyboard -> KeyboardPanel(model)
                             Page.Files -> FilesPanel(model, { choose.launch(arrayOf("*/*")) }, { location.launch(null) }, Modifier.fillMaxSize())
                             Page.Screen -> ScreenViewer(model, immersive, { fullScreen = it }, Modifier.fillMaxSize())
-                            Page.Controls -> Controls(model, current.permissions, showGuide = { showGuide = true }) {
+                            Page.Controls -> Controls(model, current, showGuide = { showGuide = true }) {
                                 val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
                                 if (text != null && text.length <= 16000) model.command("clipSet", "text", text)
                                 else model.status.value = "Copy up to 16000 characters on your phone first"
@@ -249,7 +249,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun Controls(m: RemoteModel, permissions: Int, showGuide: () -> Unit, pushClip: () -> Unit) {
+@Composable private fun Controls(m: RemoteModel, current: Live, showGuide: () -> Unit, pushClip: () -> Unit) {
+    val permissions = current.permissions
+    var presenting by rememberSaveable { mutableStateOf(false) }
+    if (presenting && permissions and 1 != 0) {
+        PresentationRemote(m, current.presenter) { presenting = false }
+        return
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Clipboard", style = MaterialTheme.typography.titleMedium)
         if (permissions and 4 == 0) Text("Enable clipboard access on the PC.")
@@ -263,6 +269,18 @@ class MainActivity : ComponentActivity() {
             val keys = mapOf("Lower" to "VolumeDown", "Raise" to "VolumeUp", "Mute" to "Mute",
                 "Previous" to "Previous", "Play / pause" to "PlayPause", "Next" to "Next")
             keys.keys.chunked(3).forEach { row -> KeyRow(row) { m.command("key", "key", keys.getValue(it)) } }
+            Surface(onClick = { presenting = true }, shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.padding(top = 10.dp)) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(painterResource(R.drawable.ic_monitor), null)
+                    Column(Modifier.weight(1f)) {
+                        Text("Presentation remote", style = MaterialTheme.typography.titleMedium)
+                        Text("Slide controls and timer", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(painterResource(R.drawable.ic_arrow), null, Modifier.size(20.dp))
+                }
+            }
         }
         HorizontalDivider(Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
         TextButton(onClick = showGuide) {

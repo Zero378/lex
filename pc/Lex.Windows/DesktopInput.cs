@@ -23,7 +23,7 @@ internal sealed class DesktopInput
     private static readonly Dictionary<string, ushort> Keys = new()
     {
         ["Ctrl"] = 0x11, ["Alt"] = 0x12, ["Shift"] = 0x10, ["Esc"] = 0x1b, ["Enter"] = 0x0d,
-        ["Tab"] = 9, ["Backspace"] = 8, ["Delete"] = 0x2e, ["Left"] = 0x25, ["Right"] = 0x27,
+        ["F5"] = 0x74, ["B"] = 0x42, ["Tab"] = 9, ["Backspace"] = 8, ["Delete"] = 0x2e, ["Left"] = 0x25, ["Right"] = 0x27,
         ["Up"] = 0x26, ["Down"] = 0x28, ["VolumeUp"] = 0xaf, ["VolumeDown"] = 0xae,
         ["Mute"] = 0xad, ["PlayPause"] = 0xb3, ["Next"] = 0xb0, ["Previous"] = 0xb1,
         ["A"] = 0x41, ["C"] = 0x43, ["V"] = 0x56, ["X"] = 0x58, ["Z"] = 0x5a, ["S"] = 0x53
@@ -87,6 +87,8 @@ internal sealed class DesktopInput
                 foreach (char c in value) { KeyEvent(0, c, 4); KeyEvent(0, c, 6); }
                 break;
             case "point":
+                var button = m.Str("button", "left");
+                if (button is not ("left" or "right")) throw new InvalidDataException("Invalid click");
                 var screens = Screen.AllScreens;
                 int i = m.Int("monitor");
                 if ((uint)i >= screens.Length) throw new InvalidDataException("Monitor disconnected");
@@ -96,7 +98,7 @@ internal sealed class DesktopInput
                 int y = r.Y + (int)((long)Math.Clamp(m.Int("y"), 0, 10000) * (r.Height - 1) / 10000);
                 MouseEvent(0xC001, (int)((long)(x - all.Left) * 65535 / Math.Max(1, all.Width - 1)),
                     (int)((long)(y - all.Top) * 65535 / Math.Max(1, all.Height - 1)));
-                Click("left");
+                Click(button);
                 break;
             case "release": Release(); break;
             default: throw new InvalidDataException("Unknown input operation");

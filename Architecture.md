@@ -17,3 +17,14 @@ Windows protects the certificate and device settings with current-user DPAPI. An
 File traffic and JPEG frames use separate connections from input. Downloads are limited to files offered by the owner. Uploads use a receiver-selected directory, validated leaf names and isolated partial files. Resume uses a byte offset and a content identity. Receivers validate full length and SHA-256 before exposing completed files. Android stages files locally, hashes each one as it is staged, and can upload one while preparing the next. It keeps queued jobs and partial downloads across reconnection. Each upload chunk carries its length and payload in a single write. Windows reuses the receive buffer and reads back completed file ranges in order while later data arrives. The digest covers the resumed prefix as well as newly written bytes.
 
 On Android, one monitor transform controls image rendering and tap coordinates in both fit and fill modes. The viewer ignores taps outside the image. Screen clicks require both screen and input permissions. Entering full screen keeps the stream open. Leaving the screen tab or stopping the activity closes it.
+
+## Screen updates in 0.3.0
+
+The existing version 1 control profile advertises optional `screenV2` and `presenter` features. The phone falls back to the original screen settings and legacy keys when they are absent. The screen request retains `monitor` and `low` and adds a bounded `edge` preset, a `screenV2` pause capability and a `reuse` flag.
+
+- A normal `frame` response is followed by one bounded JPEG. The phone waits for that image before the next request. There is no backlog of old frames to replay.
+- A phone with a cached image can opt into a `same` reply. The PC compares encoded bytes using the same monitor identity, index and preset on this stream. A matching reply has metadata only. The optional `pointer` uses the same 0–10000 coordinate range as clicks. A client missing its cache requests a full update.
+- The desktop pause switch applies to every phone until cleared or the companion exits. A `paused` reply suppresses the picture and pointer, clears the caches and keeps the control session open. The next unpaused update includes a fresh picture. Legacy viewers close their screen channel on pause and can reopen it later. Bytes already sent remain outside the PC's control.
+- The client adjusts quality using full-picture delivery times. Local preferences are keyed by PC pin and route. Precision aiming, the magnifier and view-only mode run on Android. A click includes a left or right button and still requires both input and screen access on the host.
+
+The [design review](Research.md) covers timings, tradeoffs and the remaining physical tests.
