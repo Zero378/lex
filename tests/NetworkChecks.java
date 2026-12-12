@@ -53,6 +53,7 @@ public class NetworkChecks {
         final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         final AtomicInteger duringTransfer = new AtomicInteger();
         final AtomicLong maxInputMs = new AtomicLong();
+        final List<Long> inputSamplesMs = new CopyOnWriteArrayList<>();
         final JSONObject profile;
         volatile boolean transferring;
         Control(int port, String route) throws Exception {
@@ -73,7 +74,9 @@ public class NetworkChecks {
             catch(Exception e) { throw new IOException(e); }
             if(transferring) {
                 duringTransfer.incrementAndGet();
-                maxInputMs.accumulateAndGet(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start),Math::max);
+                var ms=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);
+                maxInputMs.accumulateAndGet(ms,Math::max);
+                inputSamplesMs.add(ms);
             }
         }
         Link lane(String type) throws Exception { return NetworkChecks.lane(port, route, type, id); }
@@ -120,6 +123,43 @@ public class NetworkChecks {
         }
     }
     static class InterruptedTransfer extends IOException { }
+    static void benchmarkUploads() throws Exception {
+        pair(true,true);
+        owner("grant","permissions",3,"internet",false);
+        Path input=dir.resolve("source.bin");
+        source(input);
+        String sha=digest(input);
+        List<Double> seconds=new ArrayList<>();
+        List<Long> rtts=new ArrayList<>();
+        try(Control control=new Control(local,null)) {
+            for(int trial=0;trial<=5;trial++) {
+                String name="trial-"+trial+".bin";
+                control.inputSamplesMs.clear();
+                long start;
+                double elapsed;
+                try(Link data=control.lane("files"); InputStream src=Files.newInputStream(input)) {
+                    start=System.nanoTime();
+                    long offset=data.upload(src,name,size,sha,false,(sent,total)->control.transferring=sent>0 && sent<total);
+                    elapsed=(System.nanoTime()-start)/1e9;
+                    check(offset==0,"expected fresh upload");
+                }
+                Path received=dir.resolve("received").resolve(name);
+                check(digest(received).equals(sha),"destination hash");
+                Files.delete(received);
+                if(trial>0) {
+                    seconds.add(elapsed);
+                    rtts.addAll(control.inputSamplesMs);
+                    System.out.printf(Locale.ROOT,"Trial %d: %.3f s, %.1f MiB/s, %d mouse acknowledgements%n",
+                        trial,elapsed,size/1048576.0/elapsed,control.inputSamplesMs.size());
+                }
+            }
+        }
+        Collections.sort(seconds);
+        Collections.sort(rtts);
+        check(!rtts.isEmpty(),"no mouse responses during uploads; increase --mib");
+        System.out.printf(Locale.ROOT,"Median %.3f s, %.1f MiB/s, %d mouse RTTs, p95 %d ms, max %d ms%n",
+            seconds.get(2),size/1048576.0/seconds.get(2),rtts.size(),rtts.get((int)Math.ceil(.95*rtts.size())-1),rtts.get(rtts.size()-1));
+    }
     static void run() throws Exception {
         discovery();
         rejected(() -> { try (Link l=tls(local, "0".repeat(64),null,false)) { l.open(key,"control",""); } });
@@ -199,6 +239,19 @@ public class NetworkChecks {
                 check(ready.getString("op").equals("ready"),"corrupt setup"); rejected(invalid::read);
                 check(!Files.exists(dir.resolve("received/corrupt.bin")), "published corrupt payload");
             }
+            // A partial left by an earlier session must have its existing bytes verified too.
+            String name="bad-prefix.bin";
+            byte[] payload=new byte[2*Link.CHUNK];
+            String wanted=Link.digest(new ByteArrayInputStream(payload));
+            String peer=Base64.getEncoder().encodeToString(key.getPublic().getEncoded());
+            String identity=String.join("\n",peer,name,Integer.toString(payload.length),wanted);
+            String partName=Link.digest(new ByteArrayInputStream(identity.getBytes(StandardCharsets.UTF_8)))+".part";
+            Path partial=dir.resolve("received/.lex-partials").resolve(partName);
+            Files.write(partial,new byte[]{1,2,3,4});
+            try(Link invalid=c.lane("files")){
+                rejected(()->invalid.upload(new ByteArrayInputStream(payload),name,payload.length,wanted,false,(pos,n)->{}));
+            }
+            check(!Files.exists(dir.resolve("received").resolve(name)) && Files.size(partial)==0,"accepted a corrupted resume prefix");
             owner("drop");
             var offers=c.send(msg("ping")).getJSONArray("offers");
             check(offers.length()==1 && offers.getJSONObject(0).getString("id").equals(fileId(c,"offer.txt")),"dropped file not offered");
@@ -264,7 +317,7 @@ public class NetworkChecks {
         try {
             replies=host.inputReader(); commands=new PrintWriter(host.getOutputStream(),true);
             JSONObject ready=new JSONObject(replies.readLine()); local=ready.getInt("lan"); direct=ready.getInt("direct"); pin=ready.getString("pin");
-            run();
+            if(args.length>4 && args[4].equals("benchmark")) benchmarkUploads(); else run();
         } finally {
             if(commands!=null)commands.println(msg("exit")); if(!host.waitFor(3,TimeUnit.SECONDS))host.destroyForcibly();
         }

@@ -38,6 +38,7 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
     internal val routes = Routes(app)
     internal val prefs = app.getSharedPreferences("lex", 0)
     val pcs = MutableStateFlow(readPcs())
+    val searching = MutableStateFlow(false)
     val nearby = MutableStateFlow<List<Nearby>>(emptyList())
     val live = MutableStateFlow<Live?>(null)
     val busy = MutableStateFlow(false)
@@ -64,9 +65,14 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
         pcs.value = old.filterNot { it.pin == pc.pin } + pc
         prefs.edit().putString("pcs", JSONArray(pcs.value.map { it.json() }).toString()).apply()
     }
-    fun discover() { viewModelScope.launch {
-        try { nearby.value = routes.discover() } catch (e: Exception) { status.value = e.message.orEmpty() }
-    } }
+    fun discover() {
+        if (!searching.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try { nearby.value = routes.discover() }
+            catch (e: Exception) { status.value = e.message.orEmpty() }
+            finally { searching.value = false }
+        }
+    }
     fun qr(raw: String) {
         try {
             val obj = JSONObject(raw)
@@ -173,6 +179,7 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
         if (outbox?.add(Link.msg(op, *kv)) == false) { status.value = "Input queue full. Reconnect to the PC."; disconnect() }
     }
     fun disconnect() {
+        if (busy.value) status.value = ""
         connection?.cancel()
         comparison.value?.answer?.complete(false)
         val closing = ctrl

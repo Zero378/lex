@@ -1,0 +1,18 @@
+{
+  "platforms": [
+    {
+      "heading": "Android phone",
+      "instructions": "On Android 8.0 or newer, open Lex.apk from Downloads. If prompted, allow your browser or file manager to install apps from this source. Tap Install or Update, then Open.",
+      "label": "Download Android APK",
+      "url": "https://github.com/Zero378/lex/raw/refs/heads/main/out/android/Lex.apk"
+    },
+    {
+      "heading": "Windows PC",
+      "instructions": "On an x64 Windows PC, save Lex.Windows.exe in a permanent folder and double-click it. To update an existing copy, close Lex before replacing the file.",
+      "label": "Download Windows companion",
+      "url": "https://github.com/Zero378/lex/raw/refs/heads/main/out/windows/Lex.Windows.exe"
+    }
+  ],
+  "pairing": "Connect both devices to the same Wi-Fi network or phone hotspot. Select Pair a phone on Windows, scan the code with Lex on Android, and confirm the matching code on both devices.",
+  "guideUrl": "https://github.com/Zero378/lex#install-the-builds"
+}

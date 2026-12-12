@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -134,19 +135,45 @@ public sealed class FileExchange(Store store, IDesktop desktop)
         NoLink(work);
         var part = Path.Combine(work, Wire.Hash($"{key}\n{name}\n{size}\n{sha}") + ".part");
         NoLink(part);
-        using (var dst = new FileStream(part, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, Wire.Chunk, true))
+        using (var dst = new FileStream(part, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, true))
         {
             if (dst.Length > size) dst.SetLength(0);
             dst.Position = dst.Length;
             await s.Send(new { op = "ready", offset = dst.Position }, ct);
-            while (dst.Position < size)
+            var header = new byte[sizeof(int)];
+            var buffer = new byte[Wire.Chunk];
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using var verifyStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var verifyBuffer = new byte[Wire.Chunk];
+            var handle = dst.SafeFileHandle;
+            long scheduled = dst.Position;
+            Task readback = HashRange(handle, hash, verifyBuffer, 0, scheduled, verifyStop.Token);
+            try
             {
-                int limit = (int)Math.Min(Wire.Chunk, size - dst.Position);
-                await dst.WriteAsync(await Wire.ReadFrame(s, limit, ct), ct);
-                desktop.Progress(name, dst.Position, size);
+                while (dst.Position < size)
+                {
+                    int limit = (int)Math.Min(Wire.Chunk, size - dst.Position);
+                    int count = await Wire.ReadFileChunk(s, header, buffer.AsMemory(0, limit), ct);
+                    await dst.WriteAsync(buffer.AsMemory(0, count), ct);
+                    desktop.Progress(name, dst.Position, size);
+                    // Verify completed extents from the file while the next bytes arrive.
+                    // Only one reader owns the SHA-256 state, independent of the writer's offset.
+                    if (readback.IsCompleted && dst.Position - scheduled >= 8 * 1024 * 1024)
+                    {
+                        await readback;
+                        readback = HashRange(handle, hash, verifyBuffer, scheduled, dst.Position, verifyStop.Token);
+                        scheduled = dst.Position;
+                    }
+                }
+                await readback;
+                await HashRange(handle, hash, verifyBuffer, scheduled, size, ct);
             }
-            dst.Position = 0;
-            if (Convert.ToHexStringLower(await SHA256.HashDataAsync(dst, ct)) != sha)
+            finally
+            {
+                verifyStop.Cancel();
+                try { await readback; } catch (OperationCanceledException) when (verifyStop.IsCancellationRequested) { }
+            }
+            if (Convert.ToHexStringLower(hash.GetHashAndReset()) != sha)
             {
                 dst.SetLength(0);
                 throw new InvalidDataException("SHA-256 mismatch");
@@ -158,5 +185,18 @@ public sealed class FileExchange(Store store, IDesktop desktop)
         File.Move(part, dest, m.Flag("overwrite"));
         await s.Send(new { op = "done", sha }, ct);
         desktop.Status($"Received {name}");
+    }
+
+    private static async Task HashRange(SafeFileHandle handle, IncrementalHash hash, byte[] buffer,
+        long from, long end, CancellationToken ct)
+    {
+        while (from < end)
+        {
+            int limit = (int)Math.Min(buffer.Length, end - from);
+            int read = await RandomAccess.ReadAsync(handle, buffer.AsMemory(0, limit), from, ct);
+            if (read == 0) throw new EndOfStreamException("Partial file shortened during verification");
+            hash.AppendData(buffer, 0, read);
+            from += read;
+        }
     }
 }

@@ -18,6 +18,7 @@ TLS_SHA = "69bf993353dd86d493b3bf07152aa124a5de0adad92bec11ee77c10f9d78e59b"
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mib", type=int, default=1024)
+    parser.add_argument("--benchmark-upload", action="store_true", help="Measure five verified local uploads after one warmup")
     parser.add_argument("--json-jar", type=Path, help="Use a cached org.json 20240303 JAR")
     parser.add_argument("--tls-jar", type=Path, help="Use a cached Conscrypt 2.10.0 JVM JAR")
     args = parser.parse_args()
@@ -67,7 +68,8 @@ def main():
                 except OSError: time.sleep(.05)
             else: raise RuntimeError("Relay did not start")
             run(["java","-Djavax.net.ssl.trustStore="+str(work/"trust.p12"),"-Djavax.net.ssl.trustStorePassword=fixturepass",
-                 "-cp",os.pathsep.join([".",libraries]),"NetworkChecks",tmp,str(port),str(args.mib),str(fixture)], env=env, timeout=600)
+                 "-cp",os.pathsep.join([".",libraries]),"NetworkChecks",tmp,str(port),str(args.mib),str(fixture),
+                 "benchmark" if args.benchmark_upload else "checks"], env=env, timeout=600)
         finally:
             relay.terminate()
             relay.wait(timeout=5)

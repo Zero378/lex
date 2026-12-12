@@ -142,7 +142,16 @@ public final class Link implements Closeable {
     public void send(JSONObject m) throws IOException {
         byte[] buf = m.toString().getBytes(StandardCharsets.UTF_8);
         if (buf.length > 128 * 1024) throw new IOException("Message too large");
-        out.writeInt(buf.length); out.write(buf); out.flush();
+        byte[] frame = new byte[Integer.BYTES + buf.length];
+        putLength(frame, buf.length);
+        System.arraycopy(buf, 0, frame, Integer.BYTES, buf.length);
+        out.write(frame); out.flush();
+    }
+    private static void putLength(byte[] frame, int length) {
+        frame[0] = (byte)(length >>> 24);
+        frame[1] = (byte)(length >>> 16);
+        frame[2] = (byte)(length >>> 8);
+        frame[3] = (byte)length;
     }
     public JSONObject read() throws Exception {
         JSONObject result = new JSONObject(new String(frame(128 * 1024), StandardCharsets.UTF_8));
@@ -171,11 +180,12 @@ public final class Link implements Closeable {
             left -= n;
         }
         progress.update(offset, size);
-        byte[] buf = new byte[CHUNK];
+        byte[] buf = new byte[Integer.BYTES + CHUNK];
         for (long pos = offset; pos < size;) {
-            int n = source.read(buf, 0, (int)Math.min(size - pos, CHUNK));
+            int n = source.read(buf, Integer.BYTES, (int)Math.min(size - pos, CHUNK));
             if (n < 1) throw new EOFException("Source file changed");
-            out.writeInt(n); out.write(buf, 0, n); pos += n; progress.update(pos, size);
+            putLength(buf, n);
+            out.write(buf, 0, Integer.BYTES + n); pos += n; progress.update(pos, size);
         }
         out.flush(); r = read();
         if (!r.getString("op").equals("done") || !sha.equals(r.getString("sha"))) throw new IOException("PC did not verify the file");

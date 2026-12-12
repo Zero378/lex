@@ -25,6 +25,15 @@ public static class Wire
         return bytes;
     }
 
+    public static async ValueTask<int> ReadFileChunk(Stream stream, byte[] header, Memory<byte> buffer, CancellationToken ct)
+    {
+        await stream.ReadExactlyAsync(header, ct);
+        int size = BinaryPrimitives.ReadInt32BigEndian(header);
+        if (size < 1 || size > buffer.Length) throw new InvalidDataException("Invalid file chunk size");
+        await stream.ReadExactlyAsync(buffer[..size], ct);
+        return size;
+    }
+
     public static async Task WriteFrame(Stream stream, ReadOnlyMemory<byte> bytes, CancellationToken ct)
     {
         if (bytes.Length < 1 || bytes.Length > MaxFrame) throw new InvalidDataException("Invalid frame size");
@@ -34,8 +43,15 @@ public static class Wire
         await stream.WriteAsync(bytes, ct);
     }
 
-    public static Task Send(this Stream s, object message, CancellationToken ct) =>
-        WriteFrame(s, JsonSerializer.SerializeToUtf8Bytes(message, Json), ct);
+    public static async Task Send(this Stream s, object message, CancellationToken ct)
+    {
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(message, Json);
+        if (payload.Length > MaxFrame) throw new InvalidDataException("Invalid frame size");
+        byte[] frame = new byte[sizeof(int) + payload.Length];
+        BinaryPrimitives.WriteInt32BigEndian(frame, payload.Length);
+        payload.CopyTo(frame, sizeof(int));
+        await s.WriteAsync(frame, ct);
+    }
 
     public static async Task<JsonObject> Read(this Stream s, CancellationToken ct) =>
         JsonNode.Parse(await ReadFrame(s, 128 * 1024, ct))?.AsObject()

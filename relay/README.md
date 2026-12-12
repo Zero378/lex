@@ -47,8 +47,8 @@ The registration secret in `/etc/lex-relay.env` belongs on the PC. Read it as th
 
 1. Pair locally. On Windows, open **Internet access**, enter the relay hostname and port (for example, `relay.example.net:443`) and the registration secret. Select **Save routes**.
 2. For a direct route, enter a public DNS name or IP and port in **Direct address**. Forward that TCP port to **47832** on the PC and allow the Windows companion through the firewall on that port. A reachable IPv6 address also works. Use brackets around a literal IPv6 address with a port. A relay-only configuration works behind carrier-grade NAT.
-3. In **Devices**, select the specific phone, enable **Allow internet access**, enable **Files** and **View screen**, and select **Apply permissions**. In **Files**, choose the folder to share. Its top-level regular files become available for retrieval.
-4. Connect the phone locally and wait for its status to sync (up to two seconds). Disconnect. The paired computer now offers **Internet** and, when configured, **Force relay**.
+3. In **Devices**, select the specific phone, enable **Allow internet access**, enable **Send and retrieve files** and **View screen**, and select **Apply permissions**. In **Files**, choose the folder to share. Its top-level regular files become available for retrieval.
+4. Connect the phone locally and wait for its status to sync (up to two seconds). Disconnect. The paired computer now offers **Internet**. If a relay is configured, the **⋯** menu on its card also offers **Force relay**.
 5. On mobile data, select **Internet**. Lex tries the configured direct address first. If the connection cannot be established, it tries the relay. The active route appears on both devices. **Force relay** skips the direct attempt.
 
 The companion must be running in the signed-in Windows session and the PC must be awake. **Disconnect session** ends all active channels and preserves pairing. **Revoke phone** also removes its key and pending file offers. Restoring access requires local pairing and both approvals.

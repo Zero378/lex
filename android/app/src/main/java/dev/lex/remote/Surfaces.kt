@@ -91,56 +91,114 @@ class PadView(context: Context, private val model: RemoteModel) : View(context) 
 
 class MonitorView(context: Context, private val model: RemoteModel) : View(context) {
     private var frame: ScreenImage? = null
-    private var tap: PointF? = null
-    private var scale = 1f; private var panX = 0f; private var panY = 0f
+    private var fill = false
+    private var resetZoom = 0
+    private var tap: MonitorViewport.Point? = null
+    private var multiTouch = false
+    var onTwoFingerTap: (() -> Unit)? = null
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val firstFinger = PointF()
+    private val secondFinger = PointF()
+    private var tapCandidate = false
+    private val viewport = MonitorViewport()
+    private val imageRect = RectF()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-    fun display(next: ScreenImage?) {
-        if (next?.index != frame?.index) { scale = 1f; panX = 0f; panY = 0f }
-        frame = next; invalidate()
+
+    fun display(next: ScreenImage?, crop: Boolean, reset: Int) {
+        if (next?.index != frame?.index || reset != resetZoom) viewport.reset()
+        resetZoom = reset
+        frame = next
+        fill = crop
+        updateViewport()
     }
-    private fun rect(): RectF {
-        val bmp = frame?.image ?: return RectF()
-        val factor = min(width.toFloat()/bmp.width, height.toFloat()/bmp.height) * scale
-        val w = bmp.width*factor; val h = bmp.height*factor
-        val mx = max(0f, (w-width)/2); val my = max(0f, (h-height)/2)
-        panX = panX.coerceIn(-mx, mx); panY = panY.coerceIn(-my, my)
-        val left = (width-w)/2+panX; val top = (height-h)/2+panY
-        return RectF(left, top, left+w, top+h)
+
+    private fun updateViewport() {
+        val image = frame?.image
+        viewport.configure(width, height, image?.width ?: 0, image?.height ?: 0, fill)
+        invalidate()
     }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateViewport()
+    }
+
     private val zoom = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean {
-            val old = scale; scale = (old * d.scaleFactor).coerceIn(1f, 6f)
-            panX = d.focusX-width/2 - (d.focusX-width/2-panX)*scale/old
-            panY = d.focusY-height/2 - (d.focusY-height/2-panY)*scale/old
-            invalidate(); return true
+            viewport.zoomAt(d.focusX, d.focusY, d.scaleFactor)
+            invalidate()
+            return true
         }
-    })
-    private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+    }).apply { isQuickScaleEnabled = false }
+
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
         override fun onScroll(a: MotionEvent?, b: MotionEvent, dx: Float, dy: Float): Boolean {
-            if (!zoom.isInProgress) { panX -= dx; panY -= dy; invalidate() }
+            if (!zoom.isInProgress) {
+                viewport.pan(-dx, -dy)
+                invalidate()
+            }
             return true
         }
         override fun onSingleTapUp(e: MotionEvent): Boolean {
-            val r = rect()
-            if (r.contains(e.x, e.y)) tap = PointF((e.x-r.left)/r.width(), (e.y-r.top)/r.height())
+            if (!multiTouch) tap = viewport.monitorPoint(e.x, e.y)
             return true
         }
     })
-    init { contentDescription = "Remote monitor. Pinch to zoom and tap to click."; isClickable = true }
-    override fun onDraw(canvas: Canvas) { canvas.drawColor(Color.BLACK); frame?.let { canvas.drawBitmap(it.image, null, rect(), paint) } }
+
+    init {
+        contentDescription = "Remote monitor. Pinch to zoom, drag to pan and tap to click."
+        isClickable = true
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawColor(Color.BLACK)
+        imageRect.set(viewport.left, viewport.top, viewport.right, viewport.bottom)
+        frame?.let { canvas.drawBitmap(it.image, null, imageRect, paint) }
+    }
+
     override fun performClick(): Boolean {
         super.performClick()
-        val p = tap ?: PointF(.5f, .5f)
+        val point = tap ?: viewport.monitorPoint(width / 2f, height / 2f)
         tap = null
-        val f = frame ?: return false
-        if ((model.live.value?.permissions ?: 0) and 1 == 0) return false
-        model.command("point", "monitor", f.index, "x", (p.x*10000).roundToInt(), "y", (p.y*10000).roundToInt())
+        val monitor = frame?.index ?: return false
+        if (point == null || (model.live.value?.permissions ?: 0) and 1 == 0) return false
+        model.command("point", "monitor", monitor, "x", (point.x * 10000).roundToInt(), "y", (point.y * 10000).roundToInt())
         return true
     }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        zoom.onTouchEvent(event); taps.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                tap = null
+                multiTouch = false
+                firstFinger.set(event.x, event.y)
+                tapCandidate = onTwoFingerTap != null
+                parent.requestDisallowInterceptTouchEvent(true)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (multiTouch || event.pointerCount != 2) tapCandidate = false
+                else secondFinger.set(event.getX(1), event.getY(1))
+                multiTouch = true
+            }
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_UP -> {
+                if (tapCandidate) {
+                    if (hypot(event.x - firstFinger.x, event.y - firstFinger.y) > slop ||
+                        (event.pointerCount == 2 && hypot(event.getX(1) - secondFinger.x, event.getY(1) - secondFinger.y) > slop)
+                    ) tapCandidate = false
+                    if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) {
+                        if (tapCandidate && event.eventTime - event.downTime < 350) onTwoFingerTap?.invoke()
+                        tapCandidate = false
+                    }
+                }
+            }
+        }
+        zoom.onTouchEvent(event)
+        gestures.onTouchEvent(event)
         if (tap != null) performClick()
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            parent.requestDisallowInterceptTouchEvent(false)
+        }
         return true
     }
 }

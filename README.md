@@ -4,9 +4,29 @@ Use an Android phone as a touchpad and keyboard for your Windows PC. A local ses
 
 ## Install the builds
 
-The packaged builds are `out/windows/Lex.Windows.exe` for x64 Windows and `out/android/Lex.apk` for Android 8.0 or newer. The Windows executable includes its .NET runtime. The APK is debug-signed for sideloading.
+**Lex 0.2.0** works with existing pairings. Update both apps for the upload improvements. The [verification record](TESTING.md) includes SHA-256 checksums and test results.
 
-Run these PowerShell commands from the repository root on the PC. For the phone install, use Android SDK Platform-Tools with `adb` on your path. Connect the phone by USB, enable USB debugging, and accept the phone’s USB authorization prompt. You can unplug USB after installation.
+### Android phone
+
+On Android 8.0 or newer, download the APK and open **Downloads → Lex.apk**. If Android asks, allow your browser or file manager to install apps from this source. Tap **Install** (or **Update**) and then **Open**. This APK is debug-signed for sideloading. [Download Lex.apk](https://github.com/Zero378/lex/raw/refs/heads/main/out/android/Lex.apk)
+
+### Windows PC
+
+On x64 Windows, download the self-contained executable. Close Lex before updating an existing installation. With the file saved as `Downloads\Lex.Windows.exe`, run the PowerShell commands below to install and start the companion under your Windows account. [Download Lex.Windows.exe](https://github.com/Zero378/lex/raw/refs/heads/main/out/windows/Lex.Windows.exe)
+
+~~~powershell
+$lexDir = Join-Path $env:LOCALAPPDATA 'Programs\Lex'
+$lexExe = Join-Path $lexDir 'Lex.Windows.exe'
+New-Item -ItemType Directory -Force $lexDir | Out-Null
+Copy-Item (Join-Path $env:USERPROFILE 'Downloads\Lex.Windows.exe') $lexExe -Force
+Start-Process $lexExe
+~~~
+
+The install guide is also available from the Windows sidebar and the Android connection screen. During a phone session, open **Controls → Install guide**.
+
+### Install from a checkout
+
+The packaged files in this repository are `out/windows/Lex.Windows.exe` and `out/android/Lex.apk`. To use these copies, run the following from the repository root on Windows. For the phone install, connect it by USB, enable USB debugging, authorize the PC and put Android SDK Platform-Tools’ `adb` on your path.
 
 ~~~powershell
 $lexDir = Join-Path $env:LOCALAPPDATA 'Programs\Lex'
@@ -21,11 +41,11 @@ adb shell am start -n dev.lex.remote/.MainActivity
 ## Pair and move the cursor offline
 
 1. Connect both devices to the same LAN, or turn on your phone’s Wi-Fi hotspot and connect the PC to it. For the WAN-unplugged test, leave the router powered and unplug its internet cable.
-2. In the Windows **Devices** tab, select **Pair a phone**. This opens a two-minute pairing window and displays a QR code and the PC’s LAN addresses.
-3. Open Lex on the phone. Select the PC under **Nearby computers**, use **Scan QR code**, or choose **Enter IP** and type one of the displayed LAN addresses.
+2. In the Windows sidebar, open **Devices** and select **Pair a phone**. This opens a two-minute pairing window and displays a QR code and the PC’s LAN addresses.
+3. Open Lex on the phone. Choose the nearby PC, scan its pairing QR code, or enter one of its displayed LAN addresses manually.
 4. Compare all three groups of the confirmation code on both devices. When they match, select **Codes match** on each. The phone connects and shows **Local**. Slide a finger across **Touchpad** to move the Windows cursor.
 
-If the PC does not appear, select **Refresh** on the phone. QR and manual entry bypass discovery. Both devices must be able to reach each other on the LAN. Guest Wi-Fi with client isolation can block this.
+If the PC does not appear, refresh the nearby PC list on the phone. QR and manual entry bypass discovery. Both devices must be able to reach each other on the LAN. Guest Wi-Fi with client isolation can block this.
 
 If Windows Firewall blocks the connection, run the following once in an **administrator PowerShell** on the PC. These inbound rules apply to the installed executable and devices on its local subnet, including a phone hotspot marked Public by Windows.
 
@@ -41,18 +61,28 @@ Each new phone starts with input access. Select the phone in **Devices**, choose
 
 | Task | How to use it |
 | --- | --- |
-| Mouse and keyboard | Tap to click, tap twice to double-click, tap with two fingers to right-click, slide two fingers to scroll, or hold and drag. Adjust **Sensitivity** on the touchpad. In **Keyboard**, enter Unicode text and tap **Send text**. Tap a modifier to hold it and tap again to release it. |
-| Send files to Windows | Enable **Send and retrieve files**. Choose **Lex** in Android’s Share menu or use **Files → Send files**. Windows saves to the folder shown in **Files → Receive on this PC**. |
-| Retrieve files on Android | On the phone, choose **Files → Receive folder** and select a writable subfolder that supports renaming. Drop files onto the companion window to offer them to the connected or selected phone. To browse later, choose **Choose shared folder…** on Windows, then **Refresh** and **Retrieve** on the phone. |
-| Manage a transfer | Follow the progress in **Files**. Use **Cancel** or **Resume** on the phone, or **Pause active transfers** on Windows. Reconnect to resume interrupted jobs. Approve **Replace existing file** for a name conflict. Lex verifies completed files with SHA-256. |
-| View a monitor | Enable **View screen**, then open **Screen**. Tap the monitor selector to cycle displays, pinch to zoom and drag to pan. Enable input access to click on the image. **Low data** reduces image size, JPEG quality and refresh rate. |
+| Mouse and keyboard | Tap to click, tap twice to double-click, tap with two fingers to right-click, slide two fingers to scroll, or hold and drag. Tap the sliders beside **Right click** to adjust **Sensitivity**. In **Keyboard**, enter Unicode text and tap **Send text**. Tap a modifier to hold it and tap again to release it. |
+| Send files to Windows | Enable **Send and retrieve files**. Choose **Lex** in Android’s Share menu or use **Files → Send files to PC**. Windows saves to the folder shown in **Files → Receive on this PC**. |
+| Retrieve files on Android | On the phone, choose **Files → Phone receive folder** and select a writable subfolder that supports renaming. Drop files onto the companion window to offer them to the connected or selected phone. To browse later, choose **Choose shared folder…** on Windows, then **Refresh** and **Retrieve** on the phone. |
+| Manage a transfer | On Android, **Files** shows preparation, direction, bytes, transfer rate when available, and verification. Use **Cancel** to stop a transfer, then **Resume** to continue or **Dismiss** to clear it. Canceling during preparation discards the staged copy. Use **Replace file** to approve an overwrite. Reconnect to resume interrupted jobs. Expand **Recent transfers** for completed items, which show **Verified** after SHA-256 verification. On Windows, **Files → Transfer activity** shows the file, byte count and percentage, with **Pause active transfers** underneath. |
+| View a monitor | Enable **View screen**, then open **Screen**. Tap **Full screen** for landscape. Tap with two fingers to bring back the hidden controls. **Display → Fill display** removes the black bars by cropping the edges. See [Full-screen controls](#full-screen-controls) for zoom and monitor selection. |
 | Clipboard and playback | In **Controls**, explicitly copy text from the PC or send phone clipboard text after enabling **Share clipboard**. Input access enables volume and playback buttons. |
 
 **Disconnect session** ends the current session, including its file and screen connections. **Revoke phone** also removes the phone’s trust. Windows releases injected keys and mouse buttons on disconnect or after the idle timeout for a silent link failure.
 
+Changing the receive or shared folder in Windows ends the current session. Reconnect from your phone to use the new folder.
+
+## Full-screen controls
+
+Open **Screen → Full screen**. The app rotates to landscape and hides the controls after a few seconds. A two-finger tap shows or hides them. Use Android Back or **Exit full screen** to return.
+
+- **Display → Fit entire screen** shows the whole desktop. **Fill display** uses the full phone screen while preserving the monitor’s proportions. Reselect either mode to reset zoom.
+- Pinch to zoom, drag to pan and tap the image to click. Clicking requires input permission. Tapping a black border does nothing.
+- Choose another monitor from **Display**. **Low data** reduces image size, JPEG quality and refresh rate.
+
 ## Connect over mobile data
 
-Before leaving home, configure a reachable direct address, a self-hosted relay, or both under **Internet access** on the PC. Enable **Allow internet access** for the specific phone, apply its permissions and connect locally once to sync its routes. On mobile data, select **Internet** on the paired PC’s card. Lex prefers the direct route and falls back to the relay when the direct connection is unavailable. **Force relay** exercises the relay route. Both devices display the active route. [Direct routing and self-hosted relay setup](relay/README.md)
+Before leaving home, configure a reachable direct address, a self-hosted relay, or both under **Internet access** on the PC. Enable **Allow internet access** for the specific phone, apply its permissions and connect locally once to sync its routes. On mobile data, select **Internet** on the paired PC’s card. Lex prefers the direct route and falls back to the relay when the direct connection is unavailable. To test the relay, open the paired PC’s **⋯** menu and select **Force relay**. Both devices display the active route. [Direct routing and self-hosted relay setup](relay/README.md)
 
 ## Build from source
 

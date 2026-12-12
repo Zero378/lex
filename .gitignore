@@ -1,6 +1,7 @@
 **/bin/
 **/obj/
 .gradle/
+.kotlin/
 **/build/
 local.properties
 *.user

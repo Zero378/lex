@@ -7,9 +7,8 @@ import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.*
@@ -19,7 +18,8 @@ import java.util.UUID
 data class Transfer(val id: String, val pin: String, val name: String, val upload: Boolean,
     val remote: String = "", val dest: String = "", val sha: String = "", val size: Long = 0,
     val bytes: Long = 0, val state: String = "Queued", val replace: Boolean = false,
-    val delivery: String = "", val published: Boolean = false) {
+    val delivery: String = "", val published: Boolean = false,
+    val bytesPerSecond: Long = 0, val progressKnown: Boolean = false) {
     fun json() = JSONObject().put("id", id).put("pin", pin).put("name", name).put("up", upload)
         .put("remote", remote).put("dest", dest).put("sha", sha).put("size", size).put("bytes", bytes)
         .put("state", state).put("replace", replace).put("delivery", delivery).put("published", published)
@@ -38,16 +38,24 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
                 private val session: () -> Session?, private val notice: (String) -> Unit) {
     private val prefs = app.getSharedPreferences("lex.files", 0)
     private val root = File(app.filesDir, "transfers").apply { mkdirs() }
-    private val serial = Mutex()
+    private val queued = Channel<Unit>(Channel.CONFLATED)
     val folder = MutableStateFlow(prefs.getString("folder", "").orEmpty())
     val listing = MutableStateFlow<List<Listing>>(emptyList())
+    val listingBusy = MutableStateFlow(false)
+    val listingError = MutableStateFlow("")
     val jobs = MutableStateFlow(JSONArray(prefs.getString("queue", "[]")).let { a -> List(a.length()) { Transfer.read(a.getJSONObject(it)) } })
     @Volatile private var running: Pair<String, Link>? = null
     private var offered = emptySet<String>()
 
+    init {
+        scope.launch(Dispatchers.IO) {
+            for (signal in queued) drainQueue()
+        }
+    }
+
     @Synchronized private fun save(list: List<Transfer>, persist: Boolean = true) {
         jobs.value = list
-        if (persist) prefs.edit().putString("queue", JSONArray(list.map { it.json() }).toString()).apply()
+        if (persist) prefs.edit().putString("queue", JSONArray(list.filterNot { it.state == "Preparing" }.map { it.json() }).toString()).apply()
     }
     @Synchronized private fun edit(id: String, persist: Boolean = true, change: (Transfer) -> Transfer) =
         save(jobs.value.map { if (it.id == id) change(it) else it }, persist)
@@ -61,25 +69,51 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
                 val id = UUID.randomUUID().toString()
                 try {
                     require(uri.scheme == "content") { "Select a shared document or photo" }
-                    val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                        if (it.moveToFirst()) it.getString(0) else null
-                    } ?: "shared-file"
-                    notice("Preparing " + name)
+                    val info = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { row ->
+                        if (row.moveToFirst()) {
+                            val column = row.getColumnIndex(OpenableColumns.SIZE)
+                            val length = if (column >= 0 && !row.isNull(column)) row.getLong(column) else 0L
+                            (row.getString(0) ?: "shared-file") to length
+                        } else null
+                    } ?: ("shared-file" to 0L)
+                    val (name, length) = info
+                    synchronized(this@Transfers) {
+                        save(jobs.value + Transfer(id, peer, name, true, size = length, state = "Preparing"), false)
+                    }
                     val sha = MessageDigest.getInstance("SHA-256")
-                    app.contentResolver.openInputStream(uri)!!.use { src -> partial(id).outputStream().buffered().use { dst ->
+                    val source = app.contentResolver.openInputStream(uri) ?: throw IOException("Could not open " + name)
+                    source.use { src -> partial(id).outputStream().use { dst ->
                         val buf = ByteArray(Link.CHUNK)
+                        var written = 0L
+                        var lastUpdate = SystemClock.elapsedRealtime()
                         while (true) {
+                            ensureActive()
+                            if (jobs.value.none { it.id == id }) break
                             val n = src.read(buf); if (n < 0) break
                             dst.write(buf, 0, n); sha.update(buf, 0, n)
+                            written += n
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastUpdate >= 250) {
+                                edit(id, false) { it.copy(bytes = written) }
+                                lastUpdate = now
+                            }
                         }
                     } }
                     val digest = sha.digest().joinToString("") { "%02x".format(it) }
-                    add(Transfer(id, peer, name, true, sha = digest, size = partial(id).length(),
-                        state = if (peer.isEmpty()) "Choose PC" else "Queued"))
-                    notice("Queued " + name)
-                } catch (e: Exception) { partial(id).delete(); notice(e.message ?: "Could not read shared document") }
+                    synchronized(this@Transfers) {
+                        if (jobs.value.any { it.id == id }) {
+                            edit(id) { it.copy(sha = digest, size = partial(id).length(), bytes = 0,
+                                state = if (peer.isEmpty()) "Choose PC" else "Queued") }
+                            drain()
+                        } else partial(id).delete()
+                    }
+                } catch (e: Exception) {
+                    synchronized(this@Transfers) { save(jobs.value.filterNot { it.id == id }, false) }
+                    partial(id).delete()
+                    if (e is CancellationException) throw e
+                    notice(e.message ?: "Could not read shared document")
+                }
             }
-            drain()
         }
     }
 
@@ -116,7 +150,10 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
         drain()
     }
     fun get(item: Listing) { session()?.let { enqueue(it, item.id, item.name, "") } }
-    fun refresh() { val s = session() ?: return
+    @Synchronized fun refresh() { val s = session() ?: return
+        if (listingBusy.value) return
+        listingBusy.value = true
+        listingError.value = ""
         scope.launch(Dispatchers.IO) {
             try {
                 val available = mutableListOf<Listing>()
@@ -131,7 +168,9 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
                     start = next
                 } while (start >= 0 && session() === s)
                 if (session() === s) listing.value = available.distinctBy { it.id }
-            } catch (e: Exception) { notice(e.message ?: "File list unavailable") }
+            } catch (e: Exception) {
+                if (session() === s) listingError.value = e.message ?: "File list unavailable"
+            } finally { if (session() === s) listingBusy.value = false }
         }
     }
 
@@ -143,7 +182,7 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
     @Synchronized fun disconnected() {
         val stale = running?.second
         if (stale != null) scope.launch(Dispatchers.IO) { runCatching { stale.abort() } }
-        offered = emptySet(); listing.value = emptyList()
+        offered = emptySet(); listing.value = emptyList(); listingBusy.value = false; listingError.value = ""
         save(jobs.value.map { if (it.state == "Running") it.copy(state = "Paused") else it })
     }
     fun retry(id: String, overwrite: Boolean = false) {
@@ -155,7 +194,11 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
         }
         drain()
     }
-    fun cancel(id: String) {
+    @Synchronized fun cancel(id: String) {
+        if (jobs.value.any { it.id == id && it.state == "Preparing" }) {
+            save(jobs.value.filterNot { it.id == id }, false)
+            return
+        }
         edit(id) { it.copy(state = "Canceled") }
         val link = running?.takeIf { it.first == id }?.second
         scope.launch(Dispatchers.IO) { runCatching { link?.abort() } }
@@ -178,21 +221,22 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
         routes.lane(s, "files").use { it.request(Link.msg("received", "delivery", delivery)) }
     }
 
-    private fun drain() = scope.launch(Dispatchers.IO) {
-        serial.withLock {
-            while (isActive) {
-                val s = session() ?: break
-                val j = synchronized(this@Transfers) {
-                    val next = jobs.value.firstOrNull { it.pin == s.pc.pin && it.state == "Queued" } ?: return@withLock
-                    edit(next.id) { it.copy(state = "Running") }; next
-                }
-                try { execute(s, j) }
-                catch (_: Link.Conflict) { edit(j.id) { if (it.state == "Running") it.copy(state = "Overwrite?") else it } }
-                catch (e: Exception) {
-                    edit(j.id) { if (it.state == "Running") it.copy(state = "Paused") else it }
-                    if (jobs.value.firstOrNull { it.id == j.id }?.state == "Paused") notice(e.message ?: "Transfer interrupted")
-                } finally { running = null }
+    private fun drain() { queued.trySend(Unit) }
+
+    private fun drainQueue() {
+        while (scope.isActive) {
+            val s = session() ?: return
+            val j = synchronized(this) {
+                val next = jobs.value.firstOrNull { it.pin == s.pc.pin && it.state == "Queued" } ?: return
+                edit(next.id) { it.copy(state = "Running", progressKnown = false, bytesPerSecond = 0) }
+                next
             }
+            try { execute(s, j) }
+            catch (_: Link.Conflict) { edit(j.id) { if (it.state == "Running") it.copy(state = "Overwrite?") else it } }
+            catch (e: Exception) {
+                edit(j.id) { if (it.state == "Running") it.copy(state = "Paused") else it }
+                if (jobs.value.firstOrNull { it.id == j.id }?.state == "Paused") notice(e.message ?: "Transfer interrupted")
+            } finally { running = null }
         }
     }
 
@@ -206,12 +250,21 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
             edit(j.id) { it.copy(state = "Done", bytes = it.size) }; partial(j.id).delete()
             return
         }
+        var lastBytes = -1L
         var last = 0L
+        var rate = 0L
         val report = Link.Progress { bytes, total ->
             active(s, j)
             val now = SystemClock.elapsedRealtime()
-            if (now - last > 150 || bytes == total) {
-                edit(j.id, false) { it.copy(bytes = bytes, size = total) }; last = now
+            val interval = now - last
+            if (lastBytes < 0 || interval >= 400 || bytes == total) {
+                if (lastBytes >= 0 && interval > 0) {
+                    val sample = ((bytes - lastBytes).coerceAtLeast(0) * 1000.0 / interval).toLong()
+                    rate = if (rate == 0L) sample else (rate * 0.5 + sample * 0.5).toLong()
+                }
+                edit(j.id, false) { it.copy(bytes = bytes, size = total, bytesPerSecond = rate, progressKnown = true) }
+                lastBytes = bytes
+                last = now
             }
         }
         val part = partial(j.id)
