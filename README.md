@@ -4,9 +4,9 @@ Use an Android phone as a touchpad and keyboard for your Windows PC. A local ses
 
 ## Install the builds
 
-**Current version · [v0.3.0](https://github.com/Zero378/lex/tree/v0.3.0)** · [Version history and older downloads](#version-history)
+**Current version · [v0.4.0](https://github.com/Zero378/lex/tree/v0.4.0)** · [Version history and older downloads](#version-history)
 
-Lex 0.3.0 keeps your existing pairing. Update both apps for adaptive screen quality, the Windows pointer, right-click and the full set of presentation keys. The [verification record](TESTING.md) includes SHA-256 checksums and test results.
+Lex 0.4.0 keeps existing pairings. Update both apps for the [new device controls and sharing options](#new-in-040). The [verification record](TESTING.md) includes SHA-256 checksums and test results.
 
 ### Android phone
 
@@ -48,12 +48,13 @@ Each [Git tag](https://github.com/Zero378/lex/tags) points to the original sourc
 | --- | --- | --- | --- | --- |
 | [v0.1.0](https://github.com/Zero378/lex/tree/v0.1.0) | [`6fef66f`](https://github.com/Zero378/lex/commit/6fef66fe3a3bbb6dd9e0ef75be117b49c9c98235) | First release with offline pairing, remote input, files, screen viewing and encrypted relay access | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.1.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.1.0/out/windows/Lex.Windows.exe) |
 | [v0.2.0](https://github.com/Zero378/lex/tree/v0.2.0) | [`9187ff6`](https://github.com/Zero378/lex/commit/9187ff6e6454f8c9aaeea813442c77c441354635) | Redesigned controls, full-screen viewing, faster uploads and in-app install guides | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.2.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.2.0/out/windows/Lex.Windows.exe) |
-| **[v0.3.0](https://github.com/Zero378/lex/tree/v0.3.0)** | [`7f5ecdc`](https://github.com/Zero378/lex/commit/7f5ecdce9946303531c56162d267062bf6e359bd) | Adaptive streaming, precision magnifier, screen pause, quick keyboard, presentation controls and batch downloads | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.3.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.3.0/out/windows/Lex.Windows.exe) |
+| [v0.3.0](https://github.com/Zero378/lex/tree/v0.3.0) | [`7f5ecdc`](https://github.com/Zero378/lex/commit/7f5ecdce9946303531c56162d267062bf6e359bd) | Adaptive streaming, precision magnifier, screen pause, quick keyboard, presentation controls and batch downloads | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.3.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.3.0/out/windows/Lex.Windows.exe) |
+| **[v0.4.0](https://github.com/Zero378/lex/tree/v0.4.0)** | [`c2cec3b`](https://github.com/Zero378/lex/commit/c2cec3b77ca8a8043214e156c7a3e8c80aaa1be8) | Redesigned pairing, live permissions, touchpad preferences, media controls, shared text and file recipient checks | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.4.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.4.0/out/windows/Lex.Windows.exe) |
 
 ### Which version am I using?
 
-- **Android** — Open **Settings → Apps → Lex** and look for the version at the bottom of the app info page.
-- **Windows** — Right-click `Lex.Windows.exe` and open **Properties → Details → File version**. The first release, v0.1.0, used the .NET default `1.0.0.0`. Later builds show `0.2.0.0` or `0.3.0.0`.
+- **Android** — In 0.4.0, look under **Lex** on the connection screen or tap the page title during a session. You can also open **Settings → Apps → Lex** on Android.
+- **Windows** — In 0.4.0, check the sidebar under **Lex**. You can also right-click `Lex.Windows.exe` and open **Properties → Details → File version**. The first release, v0.1.0, used the .NET default `1.0.0.0`. Later builds show `0.2.0.0`, `0.3.0.0` or `0.4.0.0`.
 - **Source checkout** — Run these commands in the repository to fetch the tags, show the nearest release and identify your exact working revision.
 
 ~~~sh
@@ -63,6 +64,19 @@ git describe --tags --match "v[0-9]*" --always --dirty
 ~~~
 
 For example, `v0.3.0-1-gabcdef0` means your checkout is one commit past v0.3.0 at commit `abcdef0`. A `-dirty` suffix indicates uncommitted changes to tracked files.
+
+## New in 0.4.0
+
+| Connect | Touchpad | Connection details | Controls |
+| --- | --- | --- | --- |
+| ![Connect to a PC by QR or IP](docs/images/first-use.png) | ![Touchpad with click buttons and settings](docs/images/touchpad.png) | ![Connection details with response time and PC permissions](docs/images/session.png) | ![Media and clipboard controls](docs/images/controls.png) |
+
+*Android screenshots use a simulated session. The [KDE Connect and Phone Link review](docs/Feature-review.md) explains the design decisions and ranks ideas for future releases.*
+
+- **Find a PC.** A saved computer that answers discovery now shows **Nearby** with its current address. Choose **Local** to try this address first. Windows shows the time remaining to scan the pairing code.
+- **Check access.** During a session, tap the page title to see the route, round-trip time and four permissions. Use **Devices** on Windows to change them.
+- **Share a link.** Select text or a URL on Android and choose **Share → Lex**. Connect if needed, check the PC name and tap **Copy to PC** or **Discard**. Enable **Share clipboard** on Windows first. The limit is 16,000 characters. Links stay as plain text.
+- **Send files.** Check the recipient in **Files** on Windows. Lex asks for confirmation if the connected phone differs from the selection in **Devices**. A changed recipient while picking files stops the send. The Android **Files** badge counts pending transfers.
 
 ## New in 0.3.0
 
@@ -95,14 +109,14 @@ Each new phone starts with input access. Select the phone in **Devices**, choose
 
 | Task | How to use it |
 | --- | --- |
-| Mouse and keyboard | Tap to click, tap twice to double-click, tap with two fingers to right-click, slide two fingers to scroll, or hold and drag. Tap the sliders beside **Right click** to adjust **Sensitivity**. In **Keyboard**, enter Unicode text and tap **Send text**. Tap a modifier to hold it and tap again to release it. |
-| Send files to Windows | Enable **Send and retrieve files**. Choose **Lex** in Android’s Share menu or use **Files → Send files to PC**. Windows saves to the folder shown in **Files → Receive on this PC**. |
+| Mouse and keyboard | Tap to click, tap twice to double-click, tap with two fingers to right-click, slide two fingers to scroll, or hold and drag. Tap the sliders beside **Right click** to adjust **Sensitivity**, **Reverse scrolling** and **Tap feedback**. In **Keyboard**, enter Unicode text and tap **Send text**. Tap a modifier to hold it and tap again to release it. |
+| Send files to Windows | Enable **Send and retrieve files**. Choose **Lex** in Android’s Share menu or use **Files → Send files to PC**. Windows saves to the folder shown in **Files → Receive on this PC**. Select **Open folder** to view it. |
 | Retrieve files on Android | On the phone, choose **Files → Phone receive folder** and select a writable subfolder that supports renaming. Drop files onto the companion window to offer them to the connected or selected phone. To browse later, choose **Choose shared folder…** on Windows, then **Refresh** and **Retrieve** on the phone. |
 | Retrieve a batch | In **Files on PC**, search by name or extension. The sliders sort by name or size. Tap **Select**, tick files or use **Select shown**. Selections survive changes to the search. Review the combined size and tap **Retrieve**. **Done** exits selection without downloading. |
 | Manage a transfer | On Android, **Files** shows preparation, direction, bytes, transfer rate when available, and verification. Use **Cancel** to stop a transfer, then **Resume** to continue or **Dismiss** to clear it. Canceling during preparation discards the staged copy. Use **Replace file** to approve an overwrite. Reconnect to resume interrupted jobs. Expand **Recent transfers** for completed items, which show **Verified** after SHA-256 verification. On Windows, **Files → Transfer activity** shows the file, byte count and percentage, with **Pause active transfers** underneath. |
 | View a monitor | Enable **View screen**, then open **Screen**. Tap **Full screen** for landscape. Tap with two fingers to bring back the hidden controls. **Display → Fill display** removes the black bars by cropping the edges. See [Full-screen controls](#full-screen-controls) for zoom and monitor selection. |
 | Present slides | Focus your slide deck on the PC, then open **Controls → Presentation remote**. **Start show** sends F5 and starts the phone timer. Use the arrows to navigate, **Black slide** to send B and **End show** to send Esc. The active Windows app determines what those keys do. Leaving the remote closes its timer. |
-| Clipboard and playback | In **Controls**, explicitly copy text from the PC or send phone clipboard text after enabling **Share clipboard**. Input access enables volume and playback buttons. |
+| Clipboard and playback | Enable **Share clipboard** and open **Controls**. Choose **PC to phone** or **Phone to PC** to copy the clipboard in that direction. Input access enables volume and playback buttons. |
 
 **Devices → Pause screen sharing for all phones** stops sending new pictures until you uncheck it or restart the companion. The phone clears its viewer when the pause reply arrives. File, input and clipboard permissions stay active.
 
@@ -143,7 +157,8 @@ On Linux or macOS, use `./android/gradlew -p android :app:assembleDebug :app:lin
 
 ## Project and test records
 
-- [Design research and screenshots](Research.md)
+- [KDE Connect and Phone Link comparison, screenshots and priorities](docs/Feature-review.md)
+- [Screen viewing research and screenshots](Research.md)
 - [Product requirements](PRD.md)
 - [Architecture and protocol](Architecture.md)
 - [Delivery milestones](Phases.md)
