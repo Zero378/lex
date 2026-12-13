@@ -4,9 +4,9 @@ Use an Android phone as a touchpad and keyboard for your Windows PC. A local ses
 
 ## Install the builds
 
-**Current version · [v0.4.0](https://github.com/Zero378/lex/tree/v0.4.0)** · [Version history and older downloads](#version-history)
+**Current version · [v0.5.0](https://github.com/Zero378/lex/tree/v0.5.0)** · [Version history and older downloads](#version-history)
 
-Lex 0.4.0 keeps existing pairings. Update both apps for the [new device controls and sharing options](#new-in-040). The [verification record](TESTING.md) includes SHA-256 checksums and test results.
+Lex 0.5.0 keeps existing pairings. Update both apps for [smoother screen sharing, automatic reconnection and large-folder browsing](#new-in-050). The [verification record](TESTING.md) includes SHA-256 checksums and test results.
 
 ### Android phone
 
@@ -49,12 +49,13 @@ Each [Git tag](https://github.com/Zero378/lex/tags) points to the original sourc
 | [v0.1.0](https://github.com/Zero378/lex/tree/v0.1.0) | [`6fef66f`](https://github.com/Zero378/lex/commit/6fef66fe3a3bbb6dd9e0ef75be117b49c9c98235) | First release with offline pairing, remote input, files, screen viewing and encrypted relay access | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.1.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.1.0/out/windows/Lex.Windows.exe) |
 | [v0.2.0](https://github.com/Zero378/lex/tree/v0.2.0) | [`9187ff6`](https://github.com/Zero378/lex/commit/9187ff6e6454f8c9aaeea813442c77c441354635) | Redesigned controls, full-screen viewing, faster uploads and in-app install guides | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.2.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.2.0/out/windows/Lex.Windows.exe) |
 | [v0.3.0](https://github.com/Zero378/lex/tree/v0.3.0) | [`7f5ecdc`](https://github.com/Zero378/lex/commit/7f5ecdce9946303531c56162d267062bf6e359bd) | Adaptive streaming, precision magnifier, screen pause, quick keyboard, presentation controls and batch downloads | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.3.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.3.0/out/windows/Lex.Windows.exe) |
-| **[v0.4.0](https://github.com/Zero378/lex/tree/v0.4.0)** | [`c2cec3b`](https://github.com/Zero378/lex/commit/c2cec3b77ca8a8043214e156c7a3e8c80aaa1be8) | Redesigned pairing, live permissions, touchpad preferences, media controls, shared text and file recipient checks | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.4.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.4.0/out/windows/Lex.Windows.exe) |
+| [v0.4.0](https://github.com/Zero378/lex/tree/v0.4.0) | [`c2cec3b`](https://github.com/Zero378/lex/commit/c2cec3b77ca8a8043214e156c7a3e8c80aaa1be8) | Redesigned pairing, live permissions, touchpad preferences, media controls, shared text and file recipient checks | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.4.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.4.0/out/windows/Lex.Windows.exe) |
+| **[v0.5.0](https://github.com/Zero378/lex/tree/v0.5.0)** | [`4b2641a`](https://github.com/Zero378/lex/commit/4b2641a50cf35808c35eb3e31b16a4dcfcfb9d1e) | Smooth VP8 video, automatic reconnection and paged search for large folders | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.5.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.5.0/out/windows/Lex.Windows.exe) |
 
 ### Which version am I using?
 
-- **Android** — In 0.4.0, look under **Lex** on the connection screen or tap the page title during a session. You can also open **Settings → Apps → Lex** on Android.
-- **Windows** — In 0.4.0, check the sidebar under **Lex**. You can also right-click `Lex.Windows.exe` and open **Properties → Details → File version**. The first release, v0.1.0, used the .NET default `1.0.0.0`. Later builds show `0.2.0.0`, `0.3.0.0` or `0.4.0.0`.
+- **Android** — In 0.4.0 and later, look under **Lex** on the connection screen or tap the page title during a session. You can also open **Settings → Apps → Lex** on Android.
+- **Windows** — In 0.4.0 and later, check the sidebar under **Lex**. You can also right-click `Lex.Windows.exe` and open **Properties → Details → File version**. The first release, v0.1.0, used the .NET default `1.0.0.0`. The 0.5.0 executable shows `0.5.0.0`.
 - **Source checkout** — Run these commands in the repository to fetch the tags, show the nearest release and identify your exact working revision.
 
 ~~~sh
@@ -64,6 +65,18 @@ git describe --tags --match "v[0-9]*" --always --dirty
 ~~~
 
 For example, `v0.3.0-1-gabcdef0` means your checkout is one commit past v0.3.0 at commit `abcdef0`. A `-dirty` suffix indicates uncommitted changes to tracked files.
+
+## New in 0.5.0
+
+| Smooth playback | Jump to a page |
+| --- | --- |
+| <img src="docs/images/video.png" width="315" alt="Display menu with Smooth and Video 30 FPS options"> | <img src="docs/images/browse.png" width="315" alt="Inline page selector and two selected files in a simulated 10,000-file folder"> |
+
+*Android screenshots show sample data from a simulated session.*
+
+- **Watch motion.** In **Screen → Display**, select **Smooth** for up to 60 FPS, then **Full screen**. Choose **Stream stats** to see how many frames the phone displays against the target. **Video · 30 FPS** uses a larger image at a lower rate. Both use VP8 compression. Screen sharing carries video only.
+- **Recover a session.** If the network drops, Lex releases held input and tries to reconnect up to four times. It resumes interrupted transfers and reopens the viewer when it was visible. Tap **Cancel** on Android or **Stop reconnecting** on the PC to end the attempt. An explicit Windows disconnect requires a new manual connection.
+- **Find a file.** Search and sort the entire shared folder on the PC. Android loads up to 48 entries at a time. Use **Previous** and **Next**. For three or more pages, tap the file range to enter a page or jump to the first or last page. **Refresh** rescans the folder and clears the selection.
 
 ## New in 0.4.0
 
@@ -112,7 +125,7 @@ Each new phone starts with input access. Select the phone in **Devices**, choose
 | Mouse and keyboard | Tap to click, tap twice to double-click, tap with two fingers to right-click, slide two fingers to scroll, or hold and drag. Tap the sliders beside **Right click** to adjust **Sensitivity**, **Reverse scrolling** and **Tap feedback**. In **Keyboard**, enter Unicode text and tap **Send text**. Tap a modifier to hold it and tap again to release it. |
 | Send files to Windows | Enable **Send and retrieve files**. Choose **Lex** in Android’s Share menu or use **Files → Send files to PC**. Windows saves to the folder shown in **Files → Receive on this PC**. Select **Open folder** to view it. |
 | Retrieve files on Android | On the phone, choose **Files → Phone receive folder** and select a writable subfolder that supports renaming. Drop files onto the companion window to offer them to the connected or selected phone. To browse later, choose **Choose shared folder…** on Windows, then **Refresh** and **Retrieve** on the phone. |
-| Retrieve a batch | In **Files on PC**, search by name or extension. The sliders sort by name or size. Tap **Select**, tick files or use **Select shown**. Selections survive changes to the search. Review the combined size and tap **Retrieve**. **Done** exits selection without downloading. |
+| Retrieve a batch | In **Files on PC**, search by name or extension. The sliders sort by name or size. Tap **Select**, tick files or use **Select shown**. Selections carry across pages, searches and sort changes. **Select shown** applies to the visible page. Review the combined size and tap **Retrieve**. **Done** exits selection without downloading. |
 | Manage a transfer | On Android, **Files** shows preparation, direction, bytes, transfer rate when available, and verification. Use **Cancel** to stop a transfer, then **Resume** to continue or **Dismiss** to clear it. Canceling during preparation discards the staged copy. Use **Replace file** to approve an overwrite. Reconnect to resume interrupted jobs. Expand **Recent transfers** for completed items, which show **Verified** after SHA-256 verification. On Windows, **Files → Transfer activity** shows the file, byte count and percentage, with **Pause active transfers** underneath. |
 | View a monitor | Enable **View screen**, then open **Screen**. Tap **Full screen** for landscape. Tap with two fingers to bring back the hidden controls. **Display → Fill display** removes the black bars by cropping the edges. See [Full-screen controls](#full-screen-controls) for zoom and monitor selection. |
 | Present slides | Focus your slide deck on the PC, then open **Controls → Presentation remote**. **Start show** sends F5 and starts the phone timer. Use the arrows to navigate, **Black slide** to send B and **End show** to send Esc. The active Windows app determines what those keys do. Leaving the remote closes its timer. |
@@ -120,7 +133,7 @@ Each new phone starts with input access. Select the phone in **Devices**, choose
 
 **Devices → Pause screen sharing for all phones** stops sending new pictures until you uncheck it or restart the companion. The phone clears its viewer when the pause reply arrives. File, input and clipboard permissions stay active.
 
-**Disconnect session** ends the current session, including its file and screen connections. **Revoke phone** also removes the phone’s trust. Windows releases injected keys and mouse buttons on disconnect or after the idle timeout for a silent link failure.
+**Disconnect session** ends the current session, including its file and screen connections. During a network interruption, **Stop reconnecting** closes the 45-second recovery window. **Revoke phone** also removes the phone’s trust. Windows releases injected keys and mouse buttons on disconnect or after the idle timeout for a silent link failure.
 
 Changing the receive or shared folder in Windows ends the current session. Reconnect from your phone to use the new folder.
 
@@ -132,8 +145,9 @@ Open **Screen → Full screen**. The app rotates to landscape and hides the cont
 - **Touch** lets you tap the image to click and hold to right-click. Pinch to zoom and drag to pan. Tapping a black border does nothing.
 - **Touch → Precision** lets you move a green crosshair by dragging. The magnifier appears during the drag. Lift your finger, then tap anywhere on the image to click at the crosshair. Hold to right-click. Use two fingers to pan while zoomed. The white arrow shows the last visible Windows pointer on this monitor.
 - Use the current input menu (**Touch** or **Precision**) to open **Quick keyboard** without leaving the picture. **View only** disables clicks and typing in this viewer. The PC still enforces its permission settings.
-- **Display** lets you switch monitors and select **Auto** for adaptive image quality, **High detail** for fine text or **Low data** for a smaller picture and lower refresh rate. Lex remembers the quality, fit and input choices separately for each PC and connection route.
-- **Display → Stream stats** shows resolution, new images per second, JPEG traffic and the latest control ping. A still desktop can show zero new images while Lex continues checking for changes.
+- **Display → Smooth** targets a rate that divides evenly into the phone's display refresh where possible. A 60 or 120 Hz display targets 60 FPS. A 90 Hz display targets 45 FPS. Actual motion depends on the source, PC capture and encoding speed, network and phone decoder. **Video · 30 FPS** can help when playback stutters.
+- **Display** also lets you switch monitors and select **Auto** for adaptive JPEG quality, **High detail** for fine text or **Low data** for a smaller, slower picture. Lex remembers the quality, fit and input choices per PC and route. New local profiles start on Smooth. Internet profiles start on Auto. If a saved profile still shows Auto after updating, select Smooth once. If video is unavailable, Lex falls back to JPEG.
+- **Display → Stream stats** shows resolution, displayed video FPS and target or fresh JPEGs per second, compressed image traffic and the latest control ping. A still desktop can show zero new images while Lex continues checking for changes.
 
 ## Connect over mobile data
 
@@ -141,7 +155,7 @@ Before leaving home, configure a reachable direct address, a self-hosted relay, 
 
 ## Build from source
 
-Run these commands in PowerShell at the repository root. Building requires the **.NET 10 SDK**, **JDK 17**, and the **Android SDK Command-line Tools**. Set `JAVA_HOME` and `ANDROID_HOME` to your JDK and Android SDK directories, and put `sdkmanager` and `adb` on your path. The first build downloads dependencies.
+Run these commands in PowerShell at the repository root. Building requires the **.NET 10 SDK**, **JDK 17**, and the **Android SDK Command-line Tools**. Set `JAVA_HOME` and `ANDROID_HOME` to your JDK and Android SDK directories, and put `sdkmanager` and `adb` on your path. The first build downloads dependencies. The checked-in [x64 VP8 library](pc/native/README.md) is bundled into the EXE. The linked instructions cover rebuilding it on Linux.
 
 ~~~powershell
 dotnet publish .\pc\Lex.Windows\Lex.Windows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -o .\out\windows
