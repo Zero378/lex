@@ -2,9 +2,11 @@ package dev.lex.remote
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.view.TextureView
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -42,6 +44,18 @@ class ConsoleTest {
         ui.onNodeWithContentDescription("More connection options").performClick()
         ui.onNodeWithText("Force relay").assertIsDisplayed()
         ui.onNodeWithText("Pair again").assertIsDisplayed()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun physicalEnterSubmitsTheManualAddressOnlyOnce() {
+        ui.onNodeWithText("Enter IP").performClick()
+        val field = ui.onNodeWithText("PC IP address")
+        field.performTextInput("127.0.0.1:99999")
+        field.performKeyInput { keyDown(Key.Enter) }
+        ui.onNodeWithText("Invalid port").assertDoesNotExist()
+        field.performKeyInput { keyUp(Key.Enter) }
+        ui.onNodeWithText("Invalid port").assertExists()
+        ui.onNodeWithText("Download Android APK").assertDoesNotExist()
     }
 
     @Test fun nearbyAddressFollowsIdentityEvenWhenNamesMatch() {
@@ -240,6 +254,94 @@ class ConsoleTest {
         ui.onNodeWithText("Retrieve 3", substring = true).assertIsEnabled()
         ui.onNodeWithText("Clear shown").performClick()
         ui.onNodeWithText("Retrieve 0").assertIsNotEnabled()
+    }
+
+    @Test fun staticVideoFitsAndFillsWithoutASecondFrame() {
+        ui.runOnIdle {
+            val texture = TextureView(ui.activity)
+            val overlay = MonitorView(ui.activity, model).also { it.video = texture }
+            overlay.layout(0, 0, 540, 636)
+            val video = ScreenImage(null, listOf("PC"), 0, width = 960, height = 540)
+            overlay.display(video, false, 0, ScreenInput.Direct)
+            assertEquals(1f, texture.scaleX, .001f)
+            assertEquals(303.75f, texture.scaleY * 636, .001f)
+            assertEquals(166.125f, texture.translationY, .001f)
+            overlay.display(video, true, 1, ScreenInput.Direct)
+            assertEquals(1f, texture.scaleY, .001f)
+            assertEquals((540 - 636 * 16f / 9) / 2, texture.translationX, .001f)
+            overlay.layout(0, 0, 960, 540)
+            assertEquals(1f, texture.scaleX, .001f)
+            assertEquals(0f, texture.translationX, .001f)
+        }
+    }
+
+    @Test fun videoMenuUsesNegotiationAndKeepsLegacyQualityControls() {
+        showSession()
+        ui.runOnIdle { model.live.value = model.live.value?.copy(route = "Direct", video = true) }
+        ui.onNodeWithText("Screen").performClick()
+        ui.onNodeWithText("Display").performClick()
+        ui.onNodeWithText("Smooth · ", substring = true).assertExists()
+        ui.onNodeWithText("Video · 30 FPS").assertExists()
+        ui.onNodeWithText("Low data").performClick()
+        ui.runOnIdle { model.live.value = model.live.value?.copy(video = false) }
+        ui.onNodeWithText("Display").performClick()
+        ui.onNodeWithText("Smooth · ", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("Auto").assertExists()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun jumpToPageValidatesBoundsAndOffersTheLastPartialPage() {
+        showSession()
+        val page = FilePage(0, 48, 10_000)
+        assertEquals(209, page.pages)
+        assertEquals(9984, page.offset(209))
+        assertNull(page.offset(210))
+        ui.runOnIdle {
+            model.live.value = model.live.value?.copy(paged = true)
+            model.files.listing.value = List(48) { Listing("file$it", "Photo-$it.jpg", 1024) }
+            model.files.page.value = page
+        }
+        ui.onNodeWithText("Files").performClick()
+        ui.onNodeWithText("1–48 of 10000").performClick()
+        ui.onNodeWithText("Page 1 of 209").assertIsDisplayed()
+        ui.onNodeWithText("First page").assertIsNotEnabled()
+        ui.onNodeWithText("Last page").assertIsEnabled()
+        ui.onNodeWithText("Page number").performTextInput("210")
+        ui.onNodeWithText("Go").assertIsNotEnabled()
+        ui.onNodeWithText("Page number").performTextReplacement("209")
+        ui.onNodeWithText("Go").assertIsEnabled()
+        ui.onNodeWithText("Page number").performKeyInput { keyDown(Key.Enter) }
+        ui.onNodeWithText("Page 1 of 209").assertExists()
+        ui.onNodeWithText("Page number").performKeyInput { keyUp(Key.Enter) }
+        ui.onNodeWithText("Page 1 of 209").assertDoesNotExist()
+        ui.onNodeWithText("Access on this PC").assertDoesNotExist()
+    }
+
+    @Test fun remotePagesKeepSelectionsAndRespectResultBoundaries() {
+        showSession()
+        ui.runOnIdle {
+            model.live.value = model.live.value?.copy(paged = true)
+            model.files.listing.value = List(48) { Listing("id$it", "File-$it.txt", 1024) }
+            model.files.page.value = FilePage(0, 48, 49)
+        }
+        ui.onNodeWithText("Files").performClick()
+        ui.onNodeWithText("1–48 of 49").assertIsDisplayed()
+        ui.onNodeWithText("Previous").assertIsNotEnabled()
+        ui.onNodeWithText("Select").performClick()
+        ui.onNodeWithText("File-0.txt").performClick()
+        ui.onNodeWithText("Next").performClick()
+        ui.runOnIdle {
+            model.files.listing.value = listOf(Listing("id48", "Last.txt", 2048))
+            model.files.page.value = FilePage(48, -1, 49)
+        }
+        ui.onNodeWithText("49–49 of 49").assertExists()
+        ui.onNodeWithText("Next").assertIsNotEnabled()
+        ui.onNodeWithText("Last.txt").performClick()
+        ui.onNodeWithText("Retrieve 2", substring = true).assertIsEnabled()
+        ui.onNodeWithText("Clear shown").performClick()
+        ui.onNodeWithText("Retrieve 1", substring = true).assertIsEnabled()
+        ui.onNodeWithText("Refresh").performClick()
+        ui.onNodeWithText("Select shown").assertDoesNotExist()
     }
 
     @Test fun presenterAndReadOnlySession() {

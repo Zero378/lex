@@ -42,8 +42,7 @@ public class NetworkChecks {
         return Link.connect(s, hostname, port, fingerprint, route, pairing);
     }
     static Link lane(int port, String route, String type, String session) throws Exception {
-        Link link = tls(port, pin, route, false);
-        try { link.open(key, type, session); return link; } catch (Exception e) { link.close(); throw e; }
+        return Link.openLane(() -> tls(port, pin, route, false), key, type, session);
     }
     static class Control implements AutoCloseable {
         final Link wire;
@@ -122,6 +121,166 @@ public class NetworkChecks {
             throw new AssertionError("Missing shared file "+name);
         }
     }
+    static void checkRecovery() throws Exception {
+        String lost;
+        try(Control first = new Control(local,null)) {
+            check(first.profile.getBoolean("resumeV1"),"missing recovery capability");
+            first.send(msg("key","key","Ctrl","down",true));
+            lost = first.id;
+            first.wire.abort();
+        }
+        inactive();
+        check(!owner("stats").getBoolean("heldKey"),"input survived connection loss");
+        try(Link next=tls(local,pin,null,false)) {
+            var recovered=next.open(key,"resume",lost);
+            String fresh=recovered.getString("session");
+            check(!lost.equals(fresh),"session token reused");
+            final String expired=lost;
+            rejected(()->{try(Link stale=lane(local,null,"resume",expired)){}});
+            check(next.request(msg("ping")).getString("op").equals("status"),"stale resume displaced session");
+            owner("disconnect"); inactive();
+            rejected(()->{try(Link blocked=lane(local,null,"resume",fresh)){}});
+        }
+        try(Control another=new Control(local,null)) {
+            lost=another.id;
+            another.wire.abort();
+        }
+        inactive(); owner("disconnect");
+        final String canceled=lost;
+        rejected(()->{try(Link blocked=lane(local,null,"resume",canceled)){}});
+        // A network change can leave the old TCP connection open on the PC.
+        try(Control halfOpen=new Control(local,null); Link replacement=tls(local,pin,null,false)) {
+            halfOpen.send(msg("button","button","left","down",true));
+            String fresh=replacement.open(key,"resume",halfOpen.id).getString("session");
+            rejected(()->halfOpen.send(msg("ping")));
+            check(!owner("stats").getBoolean("heldButton"),"held drag survived socket replacement");
+            replacement.send(msg("bye"));
+            inactive();
+            rejected(()->{try(Link blocked=lane(local,null,"resume",fresh)){}});
+        }
+        System.out.println("PASS signed recovery, half-open replacement, held input cleanup, fresh IDs, stale replay, explicit exit and owner disconnect");
+    }
+
+    static JSONObject browse(Control c, int start, String query, String order, boolean refresh) throws Exception {
+        try(Link l=c.lane("files")) {
+            return l.request(msg("browse","start",start,"query",query,"order",order,"refresh",refresh));
+        }
+    }
+
+    static void checkBrowsing(Control c) throws Exception {
+        var root=dir.resolve("shared");
+        var paths=new ArrayList<Path>();
+        for(int i=0;i<10000;i++) {
+            var path=root.resolve("Page-"+(10000+i)+".txt");
+            Files.write(path,new byte[i%300]);
+            paths.add(path);
+        }
+        try {
+            long start=System.nanoTime();
+            var first=browse(c,0,"page-","Name",true);
+            long firstMs=(System.nanoTime()-start)/1000000;
+            check(first.getInt("total")==10000 && first.getInt("next")==48 &&
+                first.getJSONArray("items").length()==48,"unbounded initial page");
+            var last=browse(c,9984,"page-","Name",false);
+            check(last.getJSONArray("items").length()==16 && last.getInt("next")==-1,"wrong final page");
+            var sorted=browse(c,0,"PAGE-","Large",false);
+            check(sorted.getJSONArray("items").getJSONObject(0).getLong("size")==299,"global sort");
+            var found=browse(c,0,"-19999.","Small",false);
+            check(found.getInt("total")==1,"filtered page");
+            String id=found.getJSONArray("items").getJSONObject(0).getString("id");
+            var copy=dir.resolve("last-file.bin");
+            try(Link download=c.lane("files")) {
+                download.download(copy.toFile(),id,"",(name,hash,length)->{},(pos,total)->{});
+            }
+            check(Files.mismatch(copy,paths.get(9999))==-1,"wrong file in final page");
+            owner("share","enabled",false);
+            rejected(()->{try(Link stale=c.lane("files")) {stale.request(msg("get","id",id));}});
+            check(browse(c,0,"page-","Name",false).getInt("total")==0,"removed share retained in snapshot");
+            owner("share","enabled",true);
+            check(browse(c,0,"page-","Name",false).getInt("total")==10000,"share change not detected");
+            Files.delete(paths.get(9999));
+            rejected(()->{try(Link stale=c.lane("files")) {stale.request(msg("get","id",id));}});
+            if(!System.getProperty("os.name").startsWith("Windows")) {
+                Files.createSymbolicLink(paths.get(9999),copy);
+                rejected(()->{try(Link stale=c.lane("files")) {stale.request(msg("get","id",id));}});
+                Files.delete(paths.get(9999));
+            }
+            rejected(()->browse(c,-1,"page-","Name",false));
+            rejected(()->browse(c,0,"x".repeat(256),"Name",false));
+            rejected(()->browse(c,0,"","unsorted",false));
+            check(browse(c,0,"-19999.","Name",true).getInt("total")==0,"stale listing after refresh");
+            System.out.println("PASS 10000 files, 48 rows on first page in "+firstMs+" ms, last page retrieval, global sort/search, updated shares and stale IDs");
+        } finally { for(var path:paths) Files.deleteIfExists(path); }
+    }
+
+    static void checkVideo(Control c, String route, int fps, int frames, int ackDelayMs) throws Exception {
+        if(!"1".equals(System.getenv("LEX_TEST_VIDEO")))return;
+        check(c.profile.getBoolean("videoV1"),"missing video capability");
+        // Delay acknowledgements independently of reads to model a remote receiver.
+        int window=Math.min(8,2+ackDelayMs*fps/1000);
+        var delayed=Executors.newSingleThreadScheduledExecutor();
+        var pending=new ArrayList<Future<?>>();
+        try(Link stream=c.lane("screen");var out=Files.newOutputStream(dir.resolve(route+".ivf"))) {
+            stream.startVideo(1,fps,window);
+            long start=0,bytes=0;
+            int keyframes=0;
+            for(int i=1;i<=frames;i++) {
+                var packet=stream.videoPacket(i);
+                var h=packet.header();
+                var data=packet.bytes();
+                check(h.getInt("monitor")==1 && data != null,"missing moving picture");
+                if((data[0]&1)==0)keyframes++;
+                if(i==1) {
+                    check(keyframes==1,"missing keyframe");
+                    check(h.getInt("fps")==fps,"wrong frame rate");
+                    check(h.getInt("width")==((c.port!=local && fps>30)?640:960),"wrong capture preset");
+                    start=System.nanoTime();
+                    out.write(java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        .putInt(0x46494b44).putShort((short)0).putShort((short)32).putInt(0x30385056)
+                        .putShort((short)h.getInt("width")).putShort((short)h.getInt("height"))
+                        .putInt(fps).putInt(1).putInt(frames).putInt(0).array());
+                }
+                if(ackDelayMs==0) stream.videoAck(i);
+                else {
+                    final int sequence=i;
+                    pending.add(delayed.schedule(()->{ stream.videoAck(sequence); return null; },ackDelayMs,TimeUnit.MILLISECONDS));
+                }
+                bytes+=data.length;
+                out.write(java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    .putInt(data.length).putLong(i-1).array());
+                out.write(data);
+                if(i==15) check(c.send(msg("move","x",1,"y",1)).getString("op").equals("ok"),"input during video");
+            }
+            double elapsed=(System.nanoTime()-start)/1e9;
+            check(frames<=fps*3 || keyframes>1,"missing periodic keyframe");
+            owner("freeze","enabled",true);
+            for(var write:pending) write.get(3,TimeUnit.SECONDS);
+            System.out.printf(Locale.ROOT,"PASS %s VP8 %d frames, %.1f fps, %d bytes, %d ms ACK delay, %d keyframes, input acknowledged%n",
+                route,frames,(frames-1)/elapsed,bytes,ackDelayMs,keyframes);
+            int seq=frames;
+            for(;;) {
+                var pkt=stream.videoPacket(++seq);
+                stream.videoAck(seq);
+                if(pkt.header().optBoolean("same") && pkt.bytes()==null)break;
+                check(seq<=frames+window+2,"unchanged video still carries payload");
+            }
+            owner("pauseScreen","paused",true);
+            int pausedAt=seq;
+            for(;;) {
+                var pkt=stream.videoPacket(++seq);
+                stream.videoAck(seq);
+                if(pkt.header().getString("op").equals("paused"))break;
+                check(seq<=pausedAt+window,"video queue exceeded window");
+            }
+            owner("pauseScreen","paused",false);
+            var next=stream.videoPacket(++seq);
+            check(next.bytes()!=null && (next.bytes()[0]&1)==0,"resume without fresh video keyframe");
+            stream.videoAck(seq);
+            owner("freeze","enabled",false);
+            System.out.println("PASS video idle suppression, bounded backlog, pause and new keyframe over "+route);
+        } finally { delayed.shutdownNow(); }
+    }
+
     static class InterruptedTransfer extends IOException { }
     static void benchmarkUploads() throws Exception {
         pair(true,true);
@@ -210,6 +369,7 @@ public class NetworkChecks {
             rejected(()->restricted.send(msg("point","monitor",0,"x",5000,"y",5000)));
         }
         inactive(); owner("grant","permissions",1,"internet",false);
+        checkRecovery();
         Path source=dir.resolve("source.bin"); source(source); String sha=digest(source);
         Files.writeString(dir.resolve("shared/offer.txt"),"from PC");
         try(Control c=new Control(local,null)) {
@@ -225,6 +385,10 @@ public class NetworkChecks {
             check(c.send(msg("ping")).getJSONArray("offers").length()==0, "offer leaked to another recipient");
             rejected(() -> {try(Link l=lane(local,null,"files","stale-session")){}});
             ticket=c.send(msg("ping")).getString("ticket"); check(ticket.length()==64,"remote provisioning");
+            rejected(()->{try(Link blocked=lane(direct,null,"resume",c.id)){}});
+            check(c.send(msg("ping")).getString("route").equals("Local"),"local session changed route");
+            checkBrowsing(c);
+            checkVideo(c,"local",60,120,0);
             c.send(msg("button","button","left","down",true)); c.send(msg("key","key","Ctrl","down",true));
             String sharedText="https://example.org/a?q=résumé";
             c.send(msg("clipSet","text",sharedText));
@@ -302,8 +466,22 @@ public class NetworkChecks {
             Thread.sleep(10400); inactive(); check(!owner("stats").getBoolean("heldKey"),"idle watchdog");
         }
         System.out.println("PASS overwrite conflict, corrupt-file and path rejection, dropped-file receipt, owner disconnect, direct route and silent-link watchdog");
+        String interrupted;
+        try(Control network=new Control(direct,null)) {
+            interrupted=network.id;
+            network.wire.abort();
+        }
+        inactive();
+        try(Link relayed=tls(relay,pin,ticket,false)) {
+            check(relayed.open(key,"resume",interrupted).getString("route").equals("Relayed"),"direct to relay recovery");
+            relayed.send(msg("bye"));
+        }
+        inactive();
+        System.out.println("PASS authorized direct connection recovered over relay");
         try(Control c=new Control(relay,ticket)){
             check(c.profile.getString("route").equals("Relayed"),"forced relay label");
+            checkVideo(c,"relay",30,45,0);
+            checkVideo(c,"relay-motion",60,240,80);
             try(Link abandoned=c.lane("files")) {
                 abandoned.request(msg("put","name","interrupted.bin","size",64,"sha","0".repeat(64)));
                 var waiting=CompletableFuture.supplyAsync(()->{
@@ -339,13 +517,23 @@ public class NetworkChecks {
             }
             try(Link viewer=c.lane("screen"); Link active=c.lane("files")){
                 check(viewer.picture(1,false,960,true).jpeg()!=null, "new screen lane reused prior image");
+                boolean video="1".equals(System.getenv("LEX_TEST_VIDEO"));
+                if(video) {
+                    viewer.startVideo(1,30,2);
+                    check(viewer.videoPacket(1).bytes()!=null,"no video before revocation");
+                    viewer.videoAck(1);
+                }
                 active.request(msg("get","id",id,"sha","","offset",0));
                 byte[] first=active.frame(Link.CHUNK);
                 owner("revoke"); inactive();
+                rejected(()->{try(Link blocked=lane(relay,ticket,"resume",c.id)){} });
                 long buffered=first.length;
                 try { while(buffered<size) buffered+=active.frame(Link.CHUNK).length; } catch(IOException expected) {}
                 check(buffered<size,"revocation did not stop file stream");
-                rejected(()->viewer.picture(1,false,960,true));
+                if(video) {
+                    // Up to two pre-revocation packets can already be queued on this stream.
+                    rejected(()->{ for(int seq=2;seq<=4;seq++) viewer.videoPacket(seq); });
+                } else rejected(()->viewer.picture(1,false,960,true));
                 rejected(()->c.send(msg("ping")));
             }
         }

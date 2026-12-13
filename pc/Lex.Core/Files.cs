@@ -34,39 +34,44 @@ public sealed class FileExchange(Store store, IDesktop desktop)
         catch (DirectoryNotFoundException) { }
     }
 
-    private static IEnumerable<(string path, bool push)> Paths(Settings settings, string key)
+    private static IEnumerable<(FileInfo file, bool push)> Paths(Settings settings, string key)
     {
-        foreach (var o in settings.Offers.Where(o => o.Key == key)) yield return (o.Path, true);
+        foreach (var o in settings.Offers.Where(o => o.Key == key)) yield return (new FileInfo(o.Path), true);
         if (settings.ShareDir.Length == 0 || !Directory.Exists(settings.ShareDir)) yield break;
         NoLink(settings.ShareDir);
-        foreach (var path in Directory.EnumerateFiles(settings.ShareDir)) yield return (path, false);
+        foreach (var file in new DirectoryInfo(settings.ShareDir).EnumerateFiles()) yield return (file, false);
     }
 
-    private IEnumerable<(SharedFile item, string path)> Items(string key)
+    private static IEnumerable<(SharedFile item, string path)> Items(Settings settings, string key)
     {
-        var settings = store.Snapshot;
         HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
-        foreach (var (path, push) in Paths(settings, key))
+        foreach (var (f, push) in Paths(settings, key))
         {
-            var f = new FileInfo(path);
+            var path = f.FullName;
             if (!seen.Add(path) || !f.Exists || (f.Attributes & FileAttributes.ReparsePoint) != 0
                 || f.Name.StartsWith(".lex-", StringComparison.OrdinalIgnoreCase)) continue;
-            yield return (new(Wire.Hash(Path.GetFullPath(path)), f.Name, f.Length, push), path);
+            yield return (new(Wire.Hash(path), f.Name, f.Length, push), path);
         }
     }
 
-    public async Task Run(Stream stream, string key, CancellationToken ct)
+    internal async Task Run(Stream stream, string key, FolderIndex index, CancellationToken ct)
     {
         var m = await stream.Read(ct);
         switch (m.Str("op"))
         {
+            case "browse":
+                var settings = store.Snapshot;
+                var result = index.Browse(settings, Items(settings, key).Select(x => x.item), m.Flag("refresh"), m.Str("query"),
+                    m.Str("order", "Name"), m.Int("start"), ct);
+                await stream.Send(result, ct);
+                break;
             case "list":
                 int start = Math.Max(0, m.Int("start"));
-                var page = Items(key).Skip(start).Take(49).Select(x => x.item).ToArray();
+                var page = Items(store.Snapshot, key).Skip(start).Take(49).Select(x => x.item).ToArray();
                 await stream.Send(new { op = "list", items = page.Take(48), next = page.Length == 49 ? start + 48 : -1 }, ct);
                 break;
             case "get":
-                await Download(stream, key, m, ct);
+                await Download(stream, key, index, m, ct);
                 break;
             case "received":
                 string delivery = m.Str("delivery");
@@ -82,23 +87,48 @@ public sealed class FileExchange(Store store, IDesktop desktop)
         }
     }
 
-    private async Task Download(Stream s, string key, JsonObject m, CancellationToken ct)
+    private string ResolveDownload(string key, FolderIndex index, string id, CancellationToken ct)
     {
-        var (item, path) = Items(key).FirstOrDefault(x => x.item.Id == m.Str("id"));
-        if (item is null) throw new FileNotFoundException("File is no longer shared");
+        var name = index.NameFor(id);
+        var settings = store.Snapshot;
+        if (name != null && settings.ShareDir.Length != 0)
+        {
+            // Only a leaf name read from this PC can be a hint. Rebuild the path inside the
+            // currently shared directory and recheck the ID, directory and file on every get.
+            string path = Path.GetFullPath(Path.Combine(settings.ShareDir, name));
+            if (Wire.Hash(path) == id)
+            {
+                NoLink(settings.ShareDir);
+                return path;
+            }
+        }
+        // Individual offers, resumed downloads and legacy clients need no browse request.
+        foreach (var row in Items(settings, key))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (row.item.Id == id) return row.path;
+        }
+        throw new FileNotFoundException("File is no longer shared");
+    }
+
+    private async Task Download(Stream s, string key, FolderIndex index, JsonObject m, CancellationToken ct)
+    {
+        var path = ResolveDownload(key, index, m.Str("id"), ct);
         NoLink(path);
+        if (!File.Exists(path)) throw new FileNotFoundException("File is no longer shared");
+        var name = Path.GetFileName(path);
         using var src = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, Wire.Chunk, true);
         var sha = Convert.ToHexStringLower(await SHA256.HashDataAsync(src, ct));
         long offset = m.Str("sha") == sha ? m.Number("offset") : 0;
         if (offset < 0 || offset > src.Length) offset = 0;
         src.Position = offset;
-        await s.Send(new { op = "data", item.Name, size = src.Length, sha, offset }, ct);
+        await s.Send(new { op = "data", name, size = src.Length, sha, offset }, ct);
         var buffer = new byte[Wire.Chunk];
         int n;
         while ((n = await src.ReadAsync(buffer, ct)) != 0)
         {
             await Wire.WriteFrame(s, buffer.AsMemory(0, n), ct);
-            desktop.Progress(item.Name, src.Position, src.Length);
+            desktop.Progress(name, src.Position, src.Length);
         }
     }
 

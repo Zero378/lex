@@ -6,7 +6,7 @@ using Lex.Core;
 
 namespace Lex.Windows;
 
-internal sealed class WindowsDesktop(MainForm form) : IDesktop
+internal sealed partial class WindowsDesktop(MainForm form) : IDesktop
 {
     private readonly DesktopInput input = new();
     private long lastProgress;

@@ -116,6 +116,9 @@ internal enum class ScreenInput(val title: String) {
 }
 
 internal class MonitorView(context: Context, private val model: RemoteModel) : View(context) {
+    var video: TextureView? = null
+    private var snapshot: Bitmap? = null
+    private var snapshotAt = 0L
     private var mode = ScreenInput.Direct
     private var aim: MonitorViewport.Point? = null
     private var pressedMonitor: Int? = null
@@ -144,6 +147,7 @@ internal class MonitorView(context: Context, private val model: RemoteModel) : V
 
     fun display(next: ScreenImage?, crop: Boolean, reset: Int, input: ScreenInput) {
         if (next?.index != frame?.index || reset != resetZoom) {
+            snapshot = null
             viewport.reset()
             aim = null
             magnifying = false
@@ -168,13 +172,23 @@ internal class MonitorView(context: Context, private val model: RemoteModel) : V
     }
 
     private fun updateViewport() {
-        val image = frame?.image
+        val image = frame
         viewport.configure(width, height, image?.width ?: 0, image?.height ?: 0, fill)
         updateAim()
     }
 
     private fun updateAim(dx: Float = 0f, dy: Float = 0f) {
         if (mode == ScreenInput.Precision) aim = viewport.aim(aim, dx, dy)
+        if (frame != null && width > 0 && height > 0) video?.let { view ->
+            // Move the view itself. A texture transform can wait for a second decoder
+            // buffer, which may never arrive for a perfectly still desktop.
+            view.pivotX = 0f
+            view.pivotY = 0f
+            view.scaleX = (viewport.right - viewport.left) / width
+            view.scaleY = (viewport.bottom - viewport.top) / height
+            view.translationX = viewport.left
+            view.translationY = viewport.top
+        }
         invalidate()
     }
 
@@ -225,10 +239,10 @@ internal class MonitorView(context: Context, private val model: RemoteModel) : V
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(Color.BLACK)
+        if (frame == null || frame?.image != null) canvas.drawColor(Color.BLACK)
         imageRect.set(viewport.left, viewport.top, viewport.right, viewport.bottom)
         val picture = frame ?: return
-        canvas.drawBitmap(picture.image, null, imageRect, paint)
+        picture.image?.let { canvas.drawBitmap(it, null, imageRect, paint) }
         picture.pointer?.let { (x, y) ->
             canvas.save()
             canvas.clipRect(imageRect)
@@ -247,7 +261,10 @@ internal class MonitorView(context: Context, private val model: RemoteModel) : V
             val x = imageRect.left + point.x * imageRect.width()
             val y = imageRect.top + point.y * imageRect.height()
             crosshair(canvas, x, y, 12 * density)
-            if (magnifying) drawLens(canvas, picture.image, x, y)
+            if (magnifying) {
+                val pixels = picture.image ?: lensSnapshot()
+                if (pixels != null) drawLens(canvas, pixels, x, y)
+            } else snapshot = null
         }
     }
 
@@ -262,7 +279,23 @@ internal class MonitorView(context: Context, private val model: RemoteModel) : V
         }
     }
 
-    // Magnify the already decoded image. No extra capture, pixel copy or network request.
+    // Only precision dragging needs a CPU copy of video. Keep it small and rate limited.
+    private fun lensSnapshot(): Bitmap? {
+        val texture = video ?: return null
+        val picture = frame ?: return null
+        if (!texture.isAvailable || picture.width <= 0 || picture.height <= 0) return null
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (snapshot == null || now - snapshotAt >= 80) {
+            val ratio = min(1f, 960f / max(picture.width, picture.height))
+            val w = max(1, (picture.width * ratio).roundToInt())
+            val h = max(1, (picture.height * ratio).roundToInt())
+            val reuse = snapshot?.takeIf { it.width == w && it.height == h } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            snapshot = texture.getBitmap(reuse)
+            snapshotAt = now
+        }
+        return snapshot
+    }
+
     private fun drawLens(canvas: Canvas, bitmap: Bitmap, x: Float, y: Float) {
         val radius = min(54 * density, min(width, height) / 5f)
         if (radius < 16 * density) return

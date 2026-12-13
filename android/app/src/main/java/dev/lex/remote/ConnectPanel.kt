@@ -81,7 +81,7 @@ import androidx.compose.ui.unit.dp
             if (manual) {
                 val submit = { if (address.isNotBlank() && !busy) m.manual(address.trim()) }
                 OutlinedTextField(address, { address = it }, label = { Text("PC IP address") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth(), enabled = !busy, shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().submitOnEnter(submit), enabled = !busy, shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { submit() }),
                     trailingIcon = { IconButton(onClick = submit, enabled = !busy && address.isNotBlank()) {

@@ -33,7 +33,8 @@ data class Pc(val pin: String, val name: String, val hosts: List<String>, val po
 fun JSONArray.strings() = List(length()) { getString(it) }
 data class Nearby(val name: String, val host: String, val pin: String)
 data class Target(val host: String, val port: Int, val route: String, val ticket: String? = null)
-data class Session(val pc: Pc, val target: Target, val key: KeyPair, val id: String)
+data class Session(val pc: Pc, val target: Target, val key: KeyPair, val id: String,
+                   val paged: Boolean = false, val video: Boolean = false)
 
 object Identity {
     @Synchronized fun get(): KeyPair {
@@ -83,11 +84,8 @@ class Routes(context: Context) {
         throw last
     }
 
-    fun lane(session: Session, lane: String): Link {
-        val link = dial(session.target, session.pc.pin)
-        try { link.open(session.key, lane, session.id); return link }
-        catch (e: Exception) { link.close(); throw e }
-    }
+    fun lane(session: Session, lane: String): Link =
+        Link.openLane({ dial(session.target, session.pc.pin) }, session.key, lane, session.id)
 
     suspend fun discover(): List<Nearby> = coroutineScope {
         val broadcast = Collections.list(NetworkInterface.getNetworkInterfaces()).filter { it.isUp && !it.isLoopback }

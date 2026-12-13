@@ -11,6 +11,7 @@ import java.security.*;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Base64;
+import java.util.concurrent.Callable;
 import javax.net.ssl.*;
 
 /** One pinned TLS lane. A relay wraps the same stream in a second, hostname-verified TLS connection. */
@@ -130,10 +131,26 @@ public final class Link implements Closeable {
     }
     public JSONObject open(KeyPair key, String lane, String session) throws Exception {
         JSONObject reply = request(signed(key, "open", lane, session));
-        if (!reply.getString("op").equals(lane.equals("control") ? "status" : "ok")) throw new IOException("Channel rejected");
+        if (!reply.getString("op").equals((lane.equals("control") || lane.equals("resume")) ? "status" : "ok")) throw new IOException("Channel rejected");
         socket.setSoTimeout(lane.equals("files") ? 300000 : 12000);
         return reply;
     }
+    /** Older PCs can hold the previous screen socket until their next capture tick. */
+    public static Link openLane(Callable<Link> dial, KeyPair key, String lane, String session) throws Exception {
+        for (int attempt = 0; ; attempt++) {
+            Link link = dial.call();
+            try {
+                link.open(key, lane, session);
+                return link;
+            } catch (Exception e) {
+                try { link.abort(); } catch (IOException ignored) { }
+                if (!lane.equals("screen") || !(e instanceof Rejected) ||
+                        !"Channel busy".equals(e.getMessage()) || attempt >= 3) throw e;
+                Thread.sleep(150L << attempt);
+            }
+        }
+    }
+
     public byte[] frame(int max) throws IOException {
         int size = in.readInt();
         if (size <= 0 || size > max) throw new IOException("Invalid frame length");
@@ -153,13 +170,32 @@ public final class Link implements Closeable {
         frame[2] = (byte)(length >>> 8);
         frame[3] = (byte)length;
     }
+    public static final class Rejected extends IOException {
+        public Rejected(String message) { super(message); }
+    }
     public JSONObject read() throws Exception {
         JSONObject result = new JSONObject(new String(frame(128 * 1024), StandardCharsets.UTF_8));
-        if (result.getString("op").equals("error")) throw new IOException(result.optString("message", "PC rejected request"));
+        if (result.getString("op").equals("error")) throw new Rejected(result.optString("message", "PC rejected request"));
         return result;
     }
     public JSONObject request(JSONObject message) throws Exception { send(message); return read(); }
     public record Picture(JSONObject header, byte[] jpeg) { }
+
+    public record VideoPacket(JSONObject header, byte[] bytes) {}
+    public void startVideo(int monitor, int fps, int window) throws Exception {
+        send(msg("video", "monitor", monitor, "fps", fps, "window", window));
+    }
+    public VideoPacket videoPacket(int sequence) throws Exception {
+        JSONObject h = read();
+        if (h.getInt("seq") != sequence) throw new IOException("Unexpected video sequence");
+        if (h.getString("op").equals("paused")) return new VideoPacket(h, null);
+        int width = h.getInt("width"), height = h.getInt("height"), index = h.getInt("monitor");
+        if (!h.getString("op").equals("video") || index < 0 || index >= h.getJSONArray("monitors").length()
+            || width < 2 || width > 1280 || height < 2 || height > 1280 || ((width|height)&1) != 0)
+            throw new IOException("Invalid video format");
+        return new VideoPacket(h, h.optBoolean("same") ? null : frame(2 * 1024 * 1024));
+    }
+    public void videoAck(int sequence) throws Exception { send(msg("videoAck", "seq", sequence)); }
 
     // Only advertise a reusable picture while this channel still owns the matching decoded image.
     public Picture picture(int monitor, boolean low, int edge, boolean reuse) throws Exception {

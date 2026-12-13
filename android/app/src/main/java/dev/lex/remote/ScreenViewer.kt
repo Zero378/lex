@@ -1,6 +1,11 @@
 package dev.lex.remote
 
 import android.app.Activity
+import android.graphics.SurfaceTexture
+import android.hardware.display.DisplayManager
+import android.view.Surface
+import android.view.TextureView
+import java.util.concurrent.atomic.AtomicInteger
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
@@ -44,10 +49,26 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
     val paused by m.screenPaused.collectAsState()
     val canControl = (live?.permissions ?: 0) and 1 != 0
     val advanced = live?.screenV2 == true
+    val videoAvailable = live?.video == true
+    val context = LocalContext.current
+    val root = LocalView.current
+    var rate by remember { mutableIntStateOf(videoRate(root.display?.refreshRate ?: 60f)) }
+    DisposableEffect(root) {
+        val manager = context.getSystemService(DisplayManager::class.java)
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayChanged(id: Int) { rate = videoRate(root.display?.refreshRate ?: 60f) }
+            override fun onDisplayAdded(id: Int) {}
+            override fun onDisplayRemoved(id: Int) {}
+        }
+        manager.registerDisplayListener(listener, null)
+        onDispose { manager.unregisterDisplayListener(listener) }
+    }
     val profile = m.session?.let { "display.${it.pc.pin}.${it.target.route}" }
     var quality by rememberSaveable(profile) {
         val saved = profile?.let { m.prefs.getString("$it.quality", null) }
-        mutableStateOf(Quality.entries.find { it.name == saved && (advanced || it != Quality.Detail) } ?: Quality.Auto)
+        val initial = if (videoAvailable && live?.route == "Local") Quality.Video else Quality.Auto
+        mutableStateOf(Quality.entries.find { it.name == saved && (advanced || it != Quality.Detail) &&
+            (videoAvailable || !it.video) } ?: initial)
     }
     var input by rememberSaveable(profile) {
         val saved = profile?.let { m.prefs.getString("$it.input", null) }
@@ -69,7 +90,28 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
     var resetZoom by remember { mutableIntStateOf(0) }
     var attempt by remember { mutableIntStateOf(0) }
     var problem by remember { mutableStateOf("") }
-    val options by rememberUpdatedState(ScreenOptions(monitor, quality))
+    var fallback by remember(quality, monitor, attempt) { mutableStateOf(false) }
+    val video = quality.video && videoAvailable && !fallback
+    val fps = if (quality == Quality.Video30) minOf(30, rate) else rate
+    val options by rememberUpdatedState(ScreenOptions(monitor, if (quality.video) Quality.Auto else quality))
+    val rendered = remember { AtomicInteger() }
+    var outputTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
+    val surface = remember(outputTexture) { outputTexture?.let { Surface(it) } }
+    DisposableEffect(surface) { onDispose { surface?.release() } }
+    val texture = remember(context, video) {
+        if (!video) null else TextureView(context).apply {
+            isOpaque = false
+            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { outputTexture = t }
+                override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) {}
+                override fun onSurfaceTextureUpdated(t: SurfaceTexture) { rendered.incrementAndGet() }
+                override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
+                    outputTexture = null
+                    return true
+                }
+            }
+        }
+    }
     LaunchedEffect(frame?.monitors) {
         frame?.let { if (monitor !in it.monitors.indices) monitor = it.index }
     }
@@ -86,25 +128,45 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
         }
     }
 
-    // Keep this stream across display mode, rotation, monitor and quality changes.
-    LaunchedEffect(m, attempt, lifecycle) {
+    // A video stream has a fixed monitor and frame rate. Rotation alone keeps the decoder alive.
+    LaunchedEffect(m, attempt, lifecycle, video, if (video) surface else null,
+        if (video) monitor else null, if (video) fps else null) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val output = surface
+            if (video && output == null) {
+                // A new Surface restarts this effect. Fall back if the device cannot provide one.
+                delay(2500)
+                fallback = true
+                return@repeatOnLifecycle
+            }
             problem = ""
-            try {
-                m.watch { options }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                problem = e.message ?: "Screen unavailable"
+            var retries = 0
+            while (true) {
+                try {
+                    if (video) m.watchVideo(checkNotNull(output), rendered, monitor, fps)
+                    else m.watch { options }
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (transportLost(e) && retries < 2) {
+                        delay(400L shl retries++)
+                        continue
+                    }
+                    if (video) fallback = true else problem = e.message ?: "Screen unavailable"
+                    break
+                }
             }
         }
     }
 
     Box(modifier.clipToBounds().background(Color.Black)) {
+        if (texture != null) AndroidView(factory = { texture }, modifier = Modifier.fillMaxSize())
         AndroidView(
             factory = { MonitorView(it, m) },
             update = { view ->
-                view.display(if (paused) null else frame, fill, resetZoom, if (typing) ScreenInput.ViewOnly else mode)
+                view.video = if (video) texture else null
+                view.display(if (paused || (frame?.image == null && !video)) null else frame, fill, resetZoom, if (typing) ScreenInput.ViewOnly else mode)
                 view.onTwoFingerTap = if (fullScreen) ({ controlsVisible = !controlsVisible }) else null
             },
             modifier = Modifier.fillMaxSize()
@@ -155,11 +217,16 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
                         onClick = { fill = true; resetZoom++; showMenu = false })
                     HorizontalDivider()
                     Quality.entries.forEach { option ->
+                        if (option.video && (!videoAvailable || (option == Quality.Video30 && rate <= 30))) return@forEach
                         if (advanced || option != Quality.Detail) {
-                            val title = if (!advanced && option == Quality.Auto) "Standard" else option.title
+                            val title = when {
+                                !advanced && option == Quality.Auto -> "Standard"
+                                option == Quality.Video -> "Smooth · $rate FPS"
+                                else -> option.title
+                            }
                             DropdownMenuItem(text = { Text(title) },
-                                trailingIcon = { RadioButton(selected = quality == option, onClick = null) },
-                                onClick = { quality = option; showMenu = false })
+                                trailingIcon = { RadioButton(selected = (if (fallback) Quality.Auto else quality) == option, onClick = null) },
+                                onClick = { fallback = false; quality = option; showMenu = false })
                         }
                     }
                     DropdownMenuItem(text = { Text("Stream stats") },
@@ -193,8 +260,9 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
                 Text(if (fullScreen) "Exit full screen" else "Full screen")
             }
         }
-        if (fullScreen || mode == ScreenInput.Precision) {
+        if (fullScreen || mode == ScreenInput.Precision || fallback) {
             val hint = when {
+                fallback -> "Video unavailable · Using Auto"
                 mode == ScreenInput.Precision -> "Drag to aim · Tap to click" + if (advanced) " · Hold to right-click" else ""
                 else -> "Tap with two fingers to show or hide controls"
             }
@@ -246,9 +314,10 @@ private tailrec fun Context.activity(): Activity? = when (this) {
     val ping by m.pingMs.collectAsState()
     val context = LocalContext.current
     val parts = listOfNotNull(
-        "${frame.image.width} × ${frame.image.height}",
-        stats?.let { "%.1f images/s".format(it.imagesPerSecond) },
-        stats?.let { Formatter.formatShortFileSize(context, it.jpegBytesPerSecond) + "/s JPEG" },
+        "${frame.width} × ${frame.height}",
+        stats?.let { if (it.targetFps > 0) "%.1f / %d FPS".format(it.imagesPerSecond, it.targetFps)
+            else "%.1f images/s".format(it.imagesPerSecond) },
+        stats?.let { Formatter.formatShortFileSize(context, it.bytesPerSecond) + if (it.targetFps > 0) "/s VP8" else "/s JPEG" },
         ping?.let { "Ping ${it} ms" }
     )
     Text(parts.joinToString("  ·  "), style = MaterialTheme.typography.labelSmall, color = Color.White,

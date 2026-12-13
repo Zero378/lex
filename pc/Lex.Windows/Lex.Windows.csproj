@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
@@ -11,6 +12,8 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../shared/install/install-guide.json" LogicalName="Lex.InstallGuide.json" />
+    <Content Include="../native/lexvp8.dll" Link="lexvp8.dll" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="../native/libvpx-LICENSE.txt" LogicalName="Lex.VideoLicense.txt" />
     <ProjectReference Include="../Lex.Core/Lex.Core.csproj" />
     <PackageReference Include="QRCoder" Version="1.7.0" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />

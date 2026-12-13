@@ -109,10 +109,13 @@ internal sealed partial class MainForm : Form
             phones.SelectedItem = peers.FirstOrDefault(p => p.Key == selected) ?? peers.FirstOrDefault();
         }
         var active = host.ActiveKey != null;
-        connection.Text = active ? "Connected   ·   " + host.Connection : "No active session";
+        bool waiting = host.Recoverable;
+        connection.Text = active ? "Connected   ·   " + host.Connection
+            : waiting ? "Connection lost   ·   Waiting for the phone" : "No active session";
         connection.BackColor = active ? Color.FromArgb(214, 244, 225) : Color.FromArgb(229, 236, 231);
         connection.ForeColor = active ? Pine : Muted;
-        disconnect.Visible = active;
+        disconnect.Visible = active || waiting;
+        disconnect.Text = waiting ? "Stop reconnecting" : "Disconnect session";
         pause.Enabled = active;
         pauseScreen.Visible = peers.Length > 0 || pauseScreen.Checked;
         emptyPhones.Visible = peers.Length == 0;

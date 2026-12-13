@@ -1,12 +1,19 @@
 package dev.lex.remote
 
 internal enum class Quality(val title: String) {
-    Auto("Auto"), Detail("High detail"), Low("Low data")
+    Auto("Auto"), Video("Smooth"), Video30("Video · 30 FPS"), Detail("High detail"), Low("Low data");
+    val video get() = this == Video || this == Video30
+}
+
+// Choose a whole-number display divisor, capped at 60. For example 90 Hz → 45 FPS.
+internal fun videoRate(refresh: Float): Int {
+    val hz = if (refresh.isFinite() && refresh >= 15f) Math.round(refresh) else 60
+    return Math.round(hz.toFloat() / ((hz + 59) / 60)).coerceIn(15, 60)
 }
 
 internal data class ScreenOptions(val monitor: Int, val quality: Quality)
 
-internal data class StreamStats(val imagesPerSecond: Float, val jpegBytesPerSecond: Long)
+internal data class StreamStats(val imagesPerSecond: Float, val bytesPerSecond: Long, val targetFps: Int = 0)
 
 // Adapt slowly upwards, quickly downwards. Metadata-only replies give no estimate of image throughput.
 internal class StreamPolicy(local: Boolean) {
@@ -17,6 +24,7 @@ internal class StreamPolicy(local: Boolean) {
 
     fun edge(quality: Quality): Int = when (quality) {
         Quality.Auto -> sizes[level]
+        Quality.Video, Quality.Video30 -> error("Video negotiates its own size")
         Quality.Detail -> 1920
         Quality.Low -> 640
     }

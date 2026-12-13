@@ -36,6 +36,9 @@ while (Console.ReadLine() is { } line)
         case "pairing": host.Pairing(true); break;
         case "approve": desktop.Decision?.TrySetResult(m.Flag("allow")); break;
         case "grant": host.SetAccess(store.Snapshot.Peers.Single().Key, (Access)m.Int("permissions"), m.Flag("internet")); break;
+        case "share":
+            store.Change(s => s with { ShareDir = m.Flag("enabled") ? settings.ShareDir : "" });
+            break;
         case "drop":
             string key = store.Snapshot.Peers.Single().Key;
             string path = Path.Combine(dir, "shared", "offer.txt");
@@ -48,6 +51,7 @@ while (Console.ReadLine() is { } line)
             continue;
         case "disconnect": host.Disconnect(); break;
         case "pauseScreen": host.ScreenPaused = m.Flag("paused"); break;
+        case "freeze": desktop.Frozen = m.Flag("enabled"); break;
         case "changePicture": desktop.Revision++; break;
         case "pauseFiles": host.PauseTransfers(); break;
         case "revoke": host.Revoke(store.Snapshot.Peers.Single().Key); break;
@@ -60,7 +64,7 @@ while (Console.ReadLine() is { } line)
         button = desktop.Button, captures = desktop.Captures, text = desktop.Text, released = desktop.Released, clicks = desktop.Clicks });
 }
 
-sealed class FixtureDesktop : IDesktop
+sealed class FixtureDesktop : IDesktop, IVideoDesktop
 {
     public volatile TaskCompletionSource<bool>? Decision;
     public volatile string Code = "", Text = "", Clip = "";
@@ -99,6 +103,38 @@ sealed class FixtureDesktop : IDesktop
         }
         return new(jpeg, new(2500 + Captures, 5000));
     }
+    public volatile bool Frozen;
+    public IVideoSource StartVideo(int monitor, int edge) => new MovingDesktop(this, edge);
     public void Status(string message) { }
     public void Progress(string name, long bytes, long total) { }
+}
+
+// Repeatable horizontal motion with fine detail and a moving colored rectangle.
+sealed class MovingDesktop(FixtureDesktop desktop, int edge) : IVideoSource
+{
+    public int Width => edge;
+    public int Height => edge * 9 / 16;
+    private int frame;
+    public ScreenPointer? Read(byte[] bgrx)
+    {
+        int n = desktop.Frozen ? frame : frame++;
+        for (int y = 0; y < Height; y++)
+        {
+            for (int x = 0; x < Width; x++)
+            {
+                int i = (x + y * Width) * 4, pan = x + n * 3;
+                bgrx[i] = (byte)(pan / 2);
+                bgrx[i+1] = (byte)(pan / 16 + y / 16);
+                bgrx[i+2] = (byte)((pan ^ y) & 255);
+                if (Math.Abs(x - (n*5 % Width)) < 50 && y >= 44 && y < 180)
+                {
+                    bgrx[i] = 65;
+                    bgrx[i+1] = 240;
+                    bgrx[i+2] = 40;
+                }
+            }
+        }
+        return new ScreenPointer(n % 10000, 5000);
+    }
+    public void Dispose() { }
 }

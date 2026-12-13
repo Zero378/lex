@@ -5,11 +5,17 @@ using System.Text.Json.Nodes;
 
 namespace Lex.Core;
 
-public sealed class Host(X509Certificate2 certificate, Store store, IDesktop desktop)
+public sealed partial class Host(X509Certificate2 certificate, Store store, IDesktop desktop)
 {
-    private sealed record Session(string Key, Route Route, string Id, CancellationTokenSource Life);
+    private sealed record Session(string Key, Route Route, string Id, CancellationTokenSource Life)
+    {
+        public FolderIndex Index { get; } = new();
+    }
     private readonly object gate = new();
     private Session? current;
+    private sealed record Recovery(string Key, string Id, Route Route, long Until);
+    private Recovery? recovery;
+    public bool Recoverable { get { lock (gate) return recovery?.Until > Environment.TickCount64; } }
     private DateTime pairingUntil;
     private readonly SemaphoreSlim pairPrompt = new(1);
     private readonly SemaphoreSlim fileLanes = new(5), screenLanes = new(1);
@@ -41,6 +47,7 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
     {
         lock (gate)
         {
+            if (recovery?.Key == key) recovery = null;
             var old = Find(key) ?? throw new InvalidOperationException("Unknown phone");
             store.Change(s => s with { Peers = s.Peers.Select(p => p.Key == key ? p with { Access = access, Internet = internet } : p).ToArray() });
             if (current?.Key == key && ((old.Access & ~access) != 0 || (current.Route != Route.Local && !internet)))
@@ -72,19 +79,43 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
     {
         lock (gate)
         {
+            if (recovery?.Key == key) recovery = null;
             store.Change(s => s with { Peers = s.Peers.Where(p => p.Key != key).ToArray(), Offers = s.Offers.Where(o => o.Key != key).ToArray() });
             if (current?.Key == key) End(current);
         }
     }
 
-    public void Disconnect() { lock (gate) if (current is not null) End(current); }
+    public void Disconnect()
+    {
+        lock (gate)
+        {
+            recovery = null;
+            if (current is not null) End(current);
+            else desktop.Status("Disconnected");
+        }
+    }
+    private async Task Expire(Recovery lease)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(45));
+        lock (gate)
+        {
+            if (recovery != lease) return;
+            recovery = null;
+            desktop.Status("Reconnection window closed");
+        }
+    }
     public void PauseTransfers() { lock (gate) foreach (var transfer in transfers) transfer.Cancel(); }
 
-    private void End(Session session)
+    private void End(Session session, bool interrupted = false)
     {
         lock (gate)
         {
             if (current != session) return;
+            if (interrupted)
+            {
+                recovery = new(session.Key, session.Id, session.Route, Environment.TickCount64 + 45000);
+                _ = Expire(recovery);
+            }
             session.Life.Cancel();
             try { desktop.Release(); }
             finally { current = null; desktop.Status("Disconnected"); }
@@ -109,7 +140,7 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
         var offers = p.Access.HasFlag(Access.Files) ? cfg.Offers.Where(o => o.Key == p.Key).Take(64)
             .Select(o => new { id = Wire.Hash(Path.GetFullPath(o.Path)), name = Path.GetFileName(o.Path), o.Delivery }).ToArray() : [];
         return new { op = "status", session = session.Id, pc = Environment.MachineName, route = session.Route.ToString(),
-            screenV2 = true, presenter = true, permissions = (int)p.Access, direct = p.Internet ? cfg.Direct : "", relay = p.Internet ? cfg.Relay : "",
+            listV2 = true, resumeV1 = true, screenV2 = true, videoV1 = desktop is IVideoDesktop, presenter = true, permissions = (int)p.Access, direct = p.Internet ? cfg.Direct : "", relay = p.Internet ? cfg.Relay : "",
             ticket = p.Internet && cfg.Relay.Length > 0 ? cfg.RelayRoute : "", offers };
     }
 
@@ -119,6 +150,7 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
         using var setup = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         setup.CancelAfter(TimeSpan.FromSeconds(10));
         Session? owned = null;
+        bool interrupted = false;
         try
         {
             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
@@ -163,9 +195,21 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
             {
                 var p = Find(key);
                 if (p is null || (route != Route.Local && !p.Internet)) throw new UnauthorizedAccessException("This phone is not authorized");
-                if (lane == "control")
+                if (lane is "control" or "resume")
                 {
+                    if (lane == "resume")
+                    {
+                        // The proof covers the old session ID. A new nonce and a new ID prevent replay.
+                        bool Matches(string phone, string id, Route previous) => phone == key && id == req.Str("session")
+                            && (previous == Route.Local) == (route == Route.Local);
+                        if (current is { } active && Matches(active.Key, active.Id, active.Route))
+                            End(active); // A half-open TCP socket can outlive the network that carried it.
+                        else if (recovery is not { } lost || lost.Until <= Environment.TickCount64 ||
+                            !Matches(lost.Key, lost.Id, lost.Route))
+                            throw new UnauthorizedAccessException("Session ended on the PC. Connect again manually.");
+                    }
                     if (current is not null) throw new IOException("PC already has an active session");
+                    recovery = null;
                     current = owned = new(key, route, Wire.Token(), CancellationTokenSource.CreateLinkedTokenSource(stopping));
                     desktop.Status($"Connected to {p.Name} via {route}");
                 }
@@ -178,13 +222,18 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
             if (owned is not null)
             {
                 await tls.Send(Profile(session), ct);
-                await Control(tls, session, ct);
+                try { await Control(tls, session, ct); }
+                catch (Exception e) when (!ct.IsCancellationRequested && e is IOException or OperationCanceledException)
+                {
+                    interrupted = true;
+                    throw;
+                }
                 return;
             }
             if (lane != "files" && lane != "screen") throw new InvalidDataException("Invalid channel");
             Require(session, lane == "files" ? Access.Files : Access.Screen);
             var slots = lane == "files" ? fileLanes : screenLanes;
-            if (!await slots.WaitAsync(0, ct)) throw new IOException("Channel busy");
+            if (!await slots.WaitAsync(lane == "screen" ? 1200 : 0, ct)) throw new IOException("Channel busy");
             try
             {
                 await tls.Send(new { op = "ok" }, ct);
@@ -193,7 +242,7 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
                     using var transfer = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     using var interrupt = transfer.Token.Register(transport.Dispose);
                     lock (gate) transfers.Add(transfer);
-                    try { await files.Run(tls, key, transfer.Token); }
+                    try { await files.Run(tls, key, session.Index, transfer.Token); }
                     finally { lock (gate) transfers.Remove(transfer); }
                 }
                 else
@@ -206,14 +255,14 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            if (tls.IsAuthenticated && !stopping.IsCancellationRequested)
+            if (!interrupted && tls.IsAuthenticated && !stopping.IsCancellationRequested)
             {
                 using var deadline = new CancellationTokenSource(800);
                 try { await tls.Send(new { op = "error", message = ex is UnauthorizedAccessException or InvalidDataException or IOException ? ex.Message : "Connection ended" }, deadline.Token); }
                 catch (Exception) { }
             }
         }
-        finally { if (owned is not null) { End(owned); owned.Life.Dispose(); } }
+        finally { if (owned is not null) { End(owned, interrupted); owned.Life.Dispose(); } }
     }
 
     private async Task Control(Stream s, Session session, CancellationToken ct)
@@ -264,6 +313,11 @@ public sealed class Host(X509Certificate2 certificate, Store store, IDesktop des
         {
             var m = await s.Read(ct);
             Require(session, Access.Screen);
+            if (m.Str("op") == "video")
+            {
+                await StreamVideo(s, session, m, ct);
+                return;
+            }
             if (m.Str("op") != "frame") throw new InvalidDataException("Expected frame request");
             var monitors = desktop.Monitors();
             if (monitors.Length == 0) throw new IOException("No monitors available");

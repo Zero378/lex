@@ -107,7 +107,7 @@ class MainActivity : ComponentActivity() {
         val current = live
         val viewing = page == Page.Screen && current != null && current.permissions and Page.Screen.permission != 0
         val immersive = viewing && fullScreen
-        LaunchedEffect(viewing) { if (!viewing) fullScreen = false }
+        LaunchedEffect(viewing, busy) { if (!viewing && !busy) fullScreen = false }
         val messages = remember { SnackbarHostState() }
         LaunchedEffect(status, current != null, immersive) {
             if (current != null && !immersive && status.isNotBlank()) messages.showSnackbar(status, withDismissAction = true)

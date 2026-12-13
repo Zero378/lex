@@ -212,7 +212,7 @@ internal sealed partial class MainForm
         return page;
     }
 
-    private static TableLayoutPanel BuildInstallGuide()
+    private TableLayoutPanel BuildInstallGuide()
     {
         var page = Stack();
         using var stream = typeof(MainForm).Assembly.GetManifestResourceStream("Lex.InstallGuide.json")
@@ -228,7 +228,15 @@ internal sealed partial class MainForm
         var pairing = Section("Pair your devices");
         pairing.Controls.Add(Caption(guide.RootElement.GetProperty("pairing").GetString()!));
         pairing.Controls.Add(Row(WebButton("Full guide on GitHub", guide.RootElement.GetProperty("guideUrl").GetString()!)));
-        page.Controls.Add(pairing); return page;
+        page.Controls.Add(pairing);
+        page.Controls.Add(Row(ActionButton("Video codec license", () => {
+            using var stream = typeof(MainForm).Assembly.GetManifestResourceStream("Lex.VideoLicense.txt")!;
+            using var reader = new StreamReader(stream);
+            using var dlg = Dialog("libvpx · WebM Project", new(560, 540), out var body);
+            body.Controls.Add(Caption(reader.ReadToEnd()));
+            dlg.ShowDialog(this);
+        })));
+        return page;
     }
 
     private static TableLayoutPanel Stack()

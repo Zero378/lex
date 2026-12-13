@@ -5,26 +5,36 @@ import android.provider.DocumentsContract
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
-private enum class FileOrder(val title: String) { Name("Name"), Large("Largest first"), Small("Smallest first") }
+internal enum class FileOrder(val title: String) { Name("Name"), Large("Largest first"), Small("Smallest first") }
 
 @Composable
 fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: Modifier = Modifier) {
@@ -35,6 +45,11 @@ fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: M
     val loading by files.listingBusy.collectAsState()
     val error by files.listingError.collectAsState()
     val pin = m.session?.pc?.pin
+    val live by m.live.collectAsState()
+    val paged = live?.paged == true
+    val page by files.page.collectAsState()
+    val scroll = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     var historyOpen by rememberSaveable(pin) { mutableStateOf(false) }
     val visible = jobs.filter { it.pin.isBlank() || it.pin == pin }
     val (pending, completed) = visible.partition { it.state != "Done" }
@@ -43,9 +58,9 @@ fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: M
     var order by rememberSaveable(pin) { mutableStateOf(FileOrder.Name) }
     var sorting by remember { mutableStateOf(false) }
     var choosing by remember(pin) { mutableStateOf(false) }
-    var selected by remember(pin) { mutableStateOf(emptySet<String>()) }
+    var selected by remember(pin) { mutableStateOf(emptyMap<String, Listing>()) }
     val queued = pending.filterNot { it.upload }.mapTo(hashSetOf()) { it.remote }
-    val result = remember(shared, query, order) {
+    val result = if (paged) shared else remember(shared, query, order) {
         val matches = shared.filter { it.name.contains(query.trim(), ignoreCase = true) }
         when (order) {
             FileOrder.Name -> matches.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
@@ -53,9 +68,9 @@ fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: M
             FileOrder.Small -> matches.sortedBy { it.size }
         }
     }
-    val picked = remember(shared, selected, queued) { shared.filter { it.id in selected && it.id !in queued } }
+    val picked = remember(selected, queued) { selected.values.filter { it.id !in queued } }
     fun finishSelection() {
-        selected = emptySet()
+        selected = emptyMap()
         choosing = false
     }
     BackHandler(enabled = choosing) { finishSelection() }
@@ -64,9 +79,15 @@ fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: M
             DocumentsContract.getTreeDocumentId(Uri.parse(folder)).substringAfter(':').ifBlank { "Storage root" }
         }.getOrDefault("Selected folder")
     }
-    LaunchedEffect(pin) { files.refresh() }
+    LaunchedEffect(pin, if (paged) query else "", if (paged) order else null) {
+        files.browse(query, order, debounce = paged && query.isNotEmpty())
+    }
+    fun goTo(offset: Int) {
+        files.browse(query, order, offset)
+        scope.launch { scroll.scrollToItem(if (pending.isEmpty()) 1 else 2 + pending.size) }
+    }
     Column(modifier.fillMaxSize()) {
-        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(18.dp)) {
+        LazyColumn(state = scroll, modifier = Modifier.weight(1f), contentPadding = PaddingValues(18.dp)) {
             item {
                 Button(onClick = choose, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text("Send files to PC")
@@ -108,10 +129,13 @@ fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: M
                             Text(if (choosing) "Done" else "Select")
                         }
                     }
-                    TextButton(enabled = !loading, onClick = files::refresh) { Text("Refresh") }
+                    TextButton(enabled = !loading, onClick = {
+                        finishSelection()
+                        files.browse(query, order, refresh = true)
+                    }) { Text("Refresh") }
                 }
-                if (shared.isNotEmpty()) {
-                    OutlinedTextField(query, { query = it }, label = { Text("Search PC files") },
+                if (paged || shared.isNotEmpty()) {
+                    OutlinedTextField(query, { if (it.length <= 255) query = it }, label = { Text("Search PC files") },
                         modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp), shape = RoundedCornerShape(12.dp),
                         singleLine = true, trailingIcon = {
                             Box {
@@ -127,20 +151,22 @@ fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: M
                                 }
                             }
                         })
-                    if (result.isEmpty()) Text("No matching files", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!loading && paged && page.total > 0)
+                        PageControls(page, shared.size, ::goTo)
                 }
                 when {
                     loading -> LinearProgressIndicator(Modifier.fillMaxWidth().semantics { contentDescription = "Loading files on PC" })
                     error.isNotBlank() -> Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    result.isEmpty() && query.isNotBlank() -> Text("No matching files", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     shared.isEmpty() -> Text("Choose a shared folder in Lex on Windows to browse its files here.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            items(result, key = { "shared-" + it.id }) { file ->
+            if (!loading) items(result, key = { "shared-" + it.id }) { file ->
                 val inQueue = file.id in queued
                 val checked = file.id in selected && !inQueue
                 val pick = {
-                    selected = if (checked) selected - file.id else selected + file.id
+                    selected = if (checked) selected - file.id else selected + (file.id to file)
                 }
                 val toggle = if (choosing && !inQueue) Modifier.clickable(onClick = pick) else Modifier
                 Row(Modifier.fillMaxWidth().then(toggle).padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
@@ -153,7 +179,7 @@ fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: M
                         Checkbox(checked = checked, onCheckedChange = { pick() },
                             modifier = Modifier.semantics { contentDescription = "Select " + file.name })
                     } else {
-                        TextButton(onClick = { files.retrieve(pin, setOf(file.id)) }, enabled = !inQueue,
+                        TextButton(onClick = { files.retrieve(pin, listOf(file)) }, enabled = !inQueue,
                             modifier = Modifier.semantics { contentDescription = "Retrieve " + file.name }) {
                             Text(if (inQueue) "In queue" else "Retrieve")
                         }
@@ -161,6 +187,8 @@ fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: M
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
+            if (paged && !loading && result.size > 6 && (page.start > 0 || page.next >= 0))
+                item { PageControls(page, shared.size, ::goTo) }
             if (history.isNotEmpty()) {
                 item {
                     Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -175,18 +203,72 @@ fun FilesPanel(m: RemoteModel, choose: () -> Unit, dest: () -> Unit, modifier: M
             Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val available = result.filter { it.id !in queued }.map { it.id }
-                    val all = available.isNotEmpty() && selected.containsAll(available)
-                    TextButton(enabled = available.isNotEmpty(), onClick = {
-                        selected = if (all) selected - available.toSet() else selected + available
+                    val available = result.filter { it.id !in queued }.associateBy { it.id }
+                    val all = available.isNotEmpty() && selected.keys.containsAll(available.keys)
+                    TextButton(enabled = !loading && available.isNotEmpty(), onClick = {
+                        selected = if (all) selected - available.keys else selected + available
                     }) { Text(if (all) "Clear shown" else "Select shown") }
                     Button(enabled = picked.isNotEmpty() && !loading, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         onClick = {
-                            files.retrieve(pin, picked.mapTo(hashSetOf()) { it.id })
+                            files.retrieve(pin, picked)
                             finishSelection()
                         }) {
                         Text("Retrieve " + picked.size + if (picked.isEmpty()) "" else " · " + displaySize(picked.sumOf { it.size }))
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable private fun PageControls(page: FilePage, count: Int, goTo: (Int) -> Unit) {
+    var jumping by remember(page) { mutableStateOf(false) }
+    val range = "${page.start + 1}–${page.start + count} of ${page.total}"
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (page.pages > 2) {
+            Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClickLabel = "Go to page") { jumping = !jumping },
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(range, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Icon(painterResource(R.drawable.ic_chevron), "Go to page", Modifier.size(18.dp).rotate(if (jumping) 180f else 0f),
+                    tint = MaterialTheme.colorScheme.primary)
+            }
+        } else {
+            Text(range, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (page.pages > 1) {
+            TextButton(enabled = page.start > 0, onClick = { goTo(page.start - FilePage.SIZE) }) { Text("Previous") }
+            TextButton(enabled = page.next >= 0, onClick = { goTo(page.next) }) { Text("Next") }
+        }
+    }
+    if (jumping) {
+        var number by remember { mutableStateOf("") }
+        val offset = number.toIntOrNull()?.let(page::offset)
+        fun jump(target: Int) {
+            jumping = false
+            if (target != page.start) goTo(target)
+        }
+        val reveal = remember { BringIntoViewRequester() }
+        LaunchedEffect(reveal) { reveal.bringIntoView() }
+        BackHandler { jumping = false }
+        Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp).bringIntoViewRequester(reveal), shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp)) {
+                Text("Page ${page.current} of ${page.pages}", style = MaterialTheme.typography.labelLarge)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(number, { if (it.length <= 8 && it.all(Char::isDigit)) number = it },
+                        modifier = Modifier.weight(1f).submitOnEnter { offset?.let(::jump) },
+                        label = { Text("Page number") }, singleLine = true,
+                        shape = RoundedCornerShape(12.dp), isError = number.isNotEmpty() && offset == null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { offset?.let(::jump) }))
+                    Button(enabled = offset != null, onClick = { offset?.let(::jump) }) { Text("Go") }
+                }
+                Row {
+                    TextButton(onClick = { jump(0) }, enabled = page.start > 0) { Text("First page") }
+                    TextButton(onClick = { jump((page.pages - 1) * FilePage.SIZE) },
+                        enabled = page.next >= 0) { Text("Last page") }
                 }
             }
         }

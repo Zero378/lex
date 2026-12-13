@@ -6,5 +6,6 @@
 4. **Screen and desktop controls** Add monitor capture, mapped clicks, zoom, low-data capture, manual clipboard exchange, and media keys. Validate permissions independently. The final hardware gate is a screen view and file retrieval from mobile data.
 5. **Precision and bandwidth** Add local aiming, adaptive image delivery, PC-controlled screen pause, batch retrieval and presentation controls. Validate cache invalidation, mixed versions and revocation across three active connections.
 6. **Device and permission controls** Show the active route, latency and access grants. Prefer the discovered address of a trusted PC. Require review for shared text and verify the recipient when offering files from Windows. The [feature review](docs/Feature-review.md) separates this work from proposed additions.
+7. **Smooth video and recovery** Add VP8 capture and Android decoding, bounded in-flight frames, signed recovery and PC-side file search. Verify local and relayed video, session interruption, owner disconnect, a 10,000-file folder and compatibility with 0.4.0.
 
 Build and installation commands are in the [README](README.md). The [verification record](TESTING.md) lists the checks completed in the isolated LAN and the remaining physical-device tests.

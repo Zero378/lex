@@ -32,6 +32,12 @@ data class Transfer(val id: String, val pin: String, val name: String, val uploa
         }
     }
 }
+data class FilePage(val start: Int = 0, val next: Int = -1, val total: Int = 0) {
+    companion object { const val SIZE = 48 }
+    val pages get() = if (total <= 0) 0 else (total - 1) / SIZE + 1
+    val current get() = start / SIZE + 1
+    fun offset(number: Int) = if (number in 1..pages) (number - 1) * SIZE else null
+}
 data class Listing(val id: String, val name: String, val size: Long)
 
 // Resolve selected opaque IDs against the active PC's current listing at the time of confirmation.
@@ -159,35 +165,82 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
             state = if (folder.value.isEmpty()) "Choose folder" else "Queued", delivery = delivery))
         drain()
     }
-    @Synchronized fun retrieve(pin: String?, selected: Set<String>) {
+    @Synchronized fun retrieve(pin: String?, selected: List<Listing>) {
         val s = session() ?: return
         if (pin != s.pc.pin) return
-        val batch = planRetrieval(pin, selected, listing.value, jobs.value, folder.value)
+        // Rows selected on other pages are kept by ID. The host resolves every ID again at download.
+        val batch = planRetrieval(pin, selected.mapTo(hashSetOf()) { it.id }, selected, jobs.value, folder.value)
         if (batch.isEmpty()) return
         save(jobs.value + batch)
         drain()
     }
-    @Synchronized fun refresh() { val s = session() ?: return
-        if (listingBusy.value) return
+
+    private var listingTask: Job? = null
+    private var requestId = 0L
+    val page = MutableStateFlow(FilePage())
+
+    @Synchronized internal fun browse(query: String, order: FileOrder, start: Int = 0, refresh: Boolean = false, debounce: Boolean = false) {
+        val s = session() ?: return
+        val id = ++requestId
+        listingTask?.cancel()
         listingBusy.value = true
         listingError.value = ""
-        scope.launch(Dispatchers.IO) {
+        listingTask = scope.launch(Dispatchers.IO) {
             try {
+                if (debounce) delay(250)
                 val available = mutableListOf<Listing>()
-                var start = 0
+                var offset = start
+                var info = FilePage()
                 do {
-                    val page = routes.lane(s, "files").use { it.request(Link.msg("list", "start", start)) }
-                    val a = page.getJSONArray("items")
-                    repeat(a.length()) { i -> val o = a.getJSONObject(i)
-                        available += Listing(o.getString("id"), o.getString("name"), o.getLong("size")) }
-                    val next = page.optInt("next", -1)
-                    require(next < 0 || next > start) { "Invalid file list offset" }
-                    start = next
-                } while (start >= 0 && session() === s)
-                if (session() === s) listing.value = available.distinctBy { it.id }
-            } catch (e: Exception) {
-                if (session() === s) listingError.value = e.message ?: "File list unavailable"
-            } finally { if (session() === s) listingBusy.value = false }
+                    ensureActive()
+                    val request = if (s.paged) Link.msg("browse", "start", offset, "order", order.name,
+                        "query", query, "refresh", refresh) else Link.msg("list", "start", offset)
+                    val reply = routes.lane(s, "files").use { link ->
+                        val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+                            try { awaitCancellation() } finally { runCatching { link.abort() } }
+                        }
+                        try { ensureActive(); link.request(request) }
+                        finally { closer.cancel() }
+                    }
+                    val items = reply.getJSONArray("items")
+                    require(items.length() <= FilePage.SIZE)
+                    repeat(items.length()) { i ->
+                        val o = items.getJSONObject(i)
+                        available += Listing(o.getString("id"), o.getString("name"), o.getLong("size"))
+                    }
+                    val next = reply.optInt("next", -1)
+                    if (s.paged) {
+                        info = FilePage(reply.getInt("start"), next, reply.getInt("total"))
+                        // The share may have changed since the user chose this page.
+                        require(info.start == offset || info.start == 0)
+                        require(info.start >= 0 && info.total >= info.start &&
+                            items.length() == minOf(FilePage.SIZE, info.total - info.start))
+                        require(next == (info.offset(info.current + 1) ?: -1)) { "Invalid file list offset" }
+                        break
+                    }
+                    require(next < 0 || next > offset) { "Invalid file list offset" }
+                    offset = next
+                } while (offset >= 0 && session() === s)
+                synchronized(this@Transfers) {
+                    if (session() === s && requestId == id) {
+                        listing.value = available.distinctBy { it.id }
+                        page.value = info
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                synchronized(this@Transfers) {
+                    if (session() === s && requestId == id) {
+                        listing.value = emptyList()
+                        page.value = FilePage()
+                        listingError.value = e.message ?: "File list unavailable"
+                    }
+                }
+            } finally {
+                synchronized(this@Transfers) {
+                    if (session() === s && requestId == id) listingBusy.value = false
+                }
+            }
         }
     }
 
@@ -199,6 +252,9 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
     @Synchronized fun disconnected() {
         val stale = running?.second
         if (stale != null) scope.launch(Dispatchers.IO) { runCatching { stale.abort() } }
+        requestId++
+        listingTask?.cancel()
+        page.value = FilePage()
         offered = emptySet(); listing.value = emptyList(); listingBusy.value = false; listingError.value = ""
         save(jobs.value.map { if (it.state == "Running") it.copy(state = "Paused") else it })
     }

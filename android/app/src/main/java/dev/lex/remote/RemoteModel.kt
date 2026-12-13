@@ -14,10 +14,11 @@ import java.security.cert.CertificateException
 import javax.net.ssl.SSLHandshakeException
 
 data class Live(val name: String, val route: String, val permissions: Int,
-                val screenV2: Boolean = false, val presenter: Boolean = false)
+                val screenV2: Boolean = false, val presenter: Boolean = false, val video: Boolean = false, val paged: Boolean = false)
 data class Comparison(val pc: String, val code: String, val answer: CompletableDeferred<Boolean>)
-data class ScreenImage(val image: android.graphics.Bitmap, val monitors: List<String>, val index: Int,
-                       val pointer: Pair<Float, Float>? = null)
+data class ScreenImage(val image: android.graphics.Bitmap?, val monitors: List<String>, val index: Int,
+                       val pointer: Pair<Float, Float>? = null,
+                       val width: Int = image?.width ?: 0, val height: Int = image?.height ?: 0)
 
 private class OutputQueue {
     val signal = Channel<Unit>(Channel.CONFLATED)
@@ -52,7 +53,7 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
     internal val streamStats = MutableStateFlow<StreamStats?>(null)
     internal val screenPaused = MutableStateFlow(false)
     internal val pingMs = MutableStateFlow<Long?>(null)
-    private val streamGeneration = java.util.concurrent.atomic.AtomicLong()
+    internal val streamGeneration = java.util.concurrent.atomic.AtomicLong()
     val reverseScroll = MutableStateFlow(prefs.getBoolean("reverseScroll", false))
     val tapFeedback = MutableStateFlow(prefs.getBoolean("tapFeedback", false))
     val sensitivity = MutableStateFlow(prefs.getFloat("gain", 1.35f))
@@ -115,89 +116,134 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
 
     fun connect(pc: Pc, mode: String) {
         if (connection?.isActive == true || busy.value) return
-        busy.value = true; status.value = "Connecting…"
+        busy.value = true
+        status.value = "Connecting…"
         connection = viewModelScope.launch(Dispatchers.IO) {
+            var peer = pc
+            var resume = ""
+            var attempts = 0
+            var lostAt = 0L
             try {
-                val targets = when (mode) {
-                    "Internet", "Relay" -> buildList {
-                        if (mode == "Internet" && pc.direct.isNotBlank()) add(routes.endpoint(pc.direct, 47832, "Direct"))
-                        if (pc.relay.isNotBlank() && pc.ticket.isNotBlank()) add(routes.endpoint(pc.relay, 443, "Relayed", pc.ticket))
-                    }
-                    else -> pc.hosts.distinct().map { Target(it, pc.port, "Local") }
-                }
-                require(targets.isNotEmpty()) { "Enable internet access on the PC, then sync locally" }
                 val key = Identity.get()
-                for (target in targets) {
-                    ensureActive()
-                    var contacted = false
+                while (isActive) {
                     try {
-                        var peer = pc
-                        if (mode == "Pair") {
-                            routes.dial(target, pc.pin.ifEmpty { null }, true).use { link ->
-                                contacted = true
-                                ensureActive()
-                                ctrl = link
-                                val code = link.beginPair(key, (Build.MANUFACTURER + " " + Build.MODEL).take(80))
-                                val decision = CompletableDeferred<Boolean>()
-                                comparison.value = Comparison(link.pc, code, decision)
-                                val allow = withTimeoutOrNull(85000) { decision.await() } == true
-                                comparison.value = null
-                                link.finishPair(allow)
-                                peer = pc.copy(pin = link.pin, name = link.pc)
-                                remember(peer)
-                            }
-                        }
-                        routes.dial(target, peer.pin).use { link ->
-                            contacted = true
+                        val targets = routes.targets(peer, mode)
+                        require(targets.isNotEmpty()) { "Enable internet access on the PC, then sync locally" }
+                        for (target in targets) {
                             ensureActive()
-                            ctrl = link
-                            val profile = link.open(key, "control", "")
-                            val s = Session(peer, target, key, profile.getString("session"))
-                            val queue = OutputQueue()
-                            outbox = queue; session = s
-                            update(s, profile)
-                            busy.value = false; status.value = ""
-                            files.connected()
-                            var lastPing = SystemClock.elapsedRealtime()
-                            while (currentCoroutineContext().isActive) {
-                                val left = 1500 - (SystemClock.elapsedRealtime() - lastPing)
-                                if (left <= 0) {
-                                    val sent = SystemClock.elapsedRealtime()
-                                    val reply = link.request(Link.msg("ping"))
-                                    lastPing = SystemClock.elapsedRealtime()
-                                    pingMs.value = lastPing - sent
-                                    update(s, reply)
-                                    continue
+                            var contacted = false
+                            try {
+                                if (mode == "Pair" && resume.isEmpty()) {
+                                    routes.dial(target, pc.pin.ifEmpty { null }, true).use { link ->
+                                        contacted = true
+                                        ensureActive()
+                                        ctrl = link
+                                        val code = link.beginPair(key, (Build.MANUFACTURER + " " + Build.MODEL).take(80))
+                                        val decision = CompletableDeferred<Boolean>()
+                                        comparison.value = Comparison(link.pc, code, decision)
+                                        val allow = withTimeoutOrNull(85000) { decision.await() } == true
+                                        comparison.value = null
+                                        link.finishPair(allow)
+                                        peer = pc.copy(pin = link.pin, name = link.pc)
+                                        remember(peer)
+                                    }
                                 }
-                                val cmd = queue.next()
-                                if (cmd == null) { withTimeoutOrNull(left) { queue.signal.receive() }; continue }
-                                val reply = link.request(cmd)
-                                if (cmd.optString("op") == "clipGet") clipboard.send(reply.getString("text"))
-                                if (cmd.optString("op") == "clipSet") status.value = "Copied phone text to PC"
+                                routes.dial(target, peer.pin).use { link ->
+                                    contacted = true
+                                    ensureActive()
+                                    ctrl = link
+                                    val profile = link.open(key, if (resume.isEmpty()) "control" else "resume", resume)
+                                    ensureActive()
+                                    val s = Session(peer, target, key, profile.getString("session"),
+                                        profile.optBoolean("listV2"), profile.optBoolean("videoV1"))
+                                    resume = if (profile.optBoolean("resumeV1")) s.id else ""
+                                    attempts = 0
+                                    try { control(s, link, profile) }
+                                    finally { if (!isActive) runCatching { link.send(Link.msg("bye")) } }
+                                }
+                                return@launch
+                            } catch (e: Exception) {
+                                if (contacted || !transportLost(e) || target == targets.last()) throw e
                             }
                         }
-                        break
                     } catch (e: Exception) {
-                        if (contacted || e is SSLHandshakeException || e is CertificateException) throw e
-                        if (target == targets.last()) throw e
+                        ensureActive()
+                        if (resume.isEmpty() || !transportLost(e)) throw e
+                        val wait = retryDelay(attempts) ?: throw java.io.IOException("Could not reconnect. Check the network and try again.")
+                        if (attempts == 0) lostAt = SystemClock.elapsedRealtime()
+                        if (SystemClock.elapsedRealtime() - lostAt > 36000) throw e
+                        attempts++
+                        busy.value = true
+                        status.value = "Reconnecting to " + peer.name + " · " + attempts + "/4"
+                        clearSession()
+                        delay(wait)
+                        peer = pcs.value.firstOrNull { it.pin == peer.pin } ?: peer
+                        if (mode != "Internet" && mode != "Relay" && attempts % 2 == 1) {
+                            val found = runCatching { routes.discover() }.getOrDefault(emptyList())
+                            nearby.value = found
+                            peer = peer.prefer(found.firstOrNull { it.pin == peer.pin })
+                        }
                     }
                 }
-            } catch (e: Exception) { if (isActive) status.value = e.message ?: "Connection ended" }
-            finally {
-                comparison.value = null; outbox = null; session = null; ctrl = null
-                streamGeneration.incrementAndGet()
-                clearScreen()
-                pingMs.value = null
-                files.disconnected(); live.value = null; busy.value = false
+            } catch (e: Exception) {
+                if (isActive) status.value = when {
+                    e is SSLHandshakeException || e is CertificateException -> "PC identity check failed. Verify the PC before pairing again."
+                    e is Link.Rejected -> e.message ?: "PC declined the request"
+                    e is java.io.IOException && resume.isEmpty() && mode != "Pair" -> "PC unreachable. Check its network and open Lex on Windows."
+                    else -> e.message ?: "Connection ended"
+                }
+            } finally {
+                clearSession()
+                busy.value = false
             }
         }
     }
+
+    private suspend fun control(s: Session, link: Link, profile: JSONObject) {
+        val queue = OutputQueue()
+        outbox = queue
+        session = s
+        update(s, profile)
+        busy.value = false
+        status.value = ""
+        files.connected()
+        var lastPing = SystemClock.elapsedRealtime()
+        while (currentCoroutineContext().isActive) {
+            val left = 1500 - (SystemClock.elapsedRealtime() - lastPing)
+            if (left <= 0) {
+                val sent = SystemClock.elapsedRealtime()
+                val reply = link.request(Link.msg("ping"))
+                lastPing = SystemClock.elapsedRealtime()
+                pingMs.value = lastPing - sent
+                update(s, reply)
+                continue
+            }
+            val cmd = queue.next()
+            if (cmd == null) { withTimeoutOrNull(left) { queue.signal.receive() }; continue }
+            val reply = link.request(cmd)
+            if (cmd.optString("op") == "clipGet") clipboard.send(reply.getString("text"))
+            if (cmd.optString("op") == "clipSet") status.value = "Copied phone text to PC"
+        }
+    }
+
+    private fun clearSession() {
+        comparison.value = null
+        outbox = null
+        session = null
+        ctrl = null
+        streamGeneration.incrementAndGet()
+        clearScreen()
+        pingMs.value = null
+        if (live.value != null) files.disconnected()
+        live.value = null
+    }
+
     private fun update(s: Session, p: JSONObject) {
         require(p.getString("route") == s.target.route) { "PC reported a different connection route" }
         val peer = s.pc.copy(name = p.getString("pc"), direct = p.optString("direct"), relay = p.optString("relay"), ticket = p.optString("ticket"))
         remember(peer)
         live.value = Live(peer.name, s.target.route, p.getInt("permissions"),
-            p.optBoolean("screenV2"), p.optBoolean("presenter"))
+            p.optBoolean("screenV2"), p.optBoolean("presenter"), s.video, s.paged)
         files.offers(s, p.optJSONArray("offers") ?: JSONArray())
     }
     fun command(op: String, vararg kv: Any) {
@@ -209,9 +255,9 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
         connection?.cancel()
         comparison.value?.answer?.complete(false)
         val closing = ctrl
-        viewModelScope.launch(Dispatchers.IO) { runCatching { closing?.abort() } }
+        viewModelScope.launch(Dispatchers.IO) { delay(120); runCatching { closing?.abort() } }
     }
-    private fun clearScreen() {
+    internal fun clearScreen() {
         image.value = null
         streamStats.value = null
         screenPaused.value = false
@@ -248,7 +294,7 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
                     continue
                 }
                 val bytes = reply.jpeg()
-                val bitmap = if (bytes == null) checkNotNull(cached).image else {
+                val bitmap = if (bytes == null) checkNotNull(cached?.image) else {
                     android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Invalid screen image")
                 }
                 val pointer = info.optJSONObject("pointer")?.let {

@@ -9,5 +9,8 @@ Lex connects an Android phone to its owner’s interactive Windows desktop. Firs
 - **While connected** View and switch monitors, zoom and click the image, select a low-data profile, and explicitly send or receive clipboard text. The owner can end the current session or erase trust in a phone.
 - **Device selection** Show the active PC, connection route, latency and access grants on the phone. Preview shared links as plain text and ask before copying. Show the intended file recipient in Windows and stop if the recipient changes while choosing files.
 - **Small-screen work** Use a precision magnifier or direct touch, type without leaving the monitor and choose adaptive or fixed image quality. The PC owner can pause sharing while a download continues. Search and retrieve groups of shared files, or run a slide presentation from the phone.
+- **Smooth screen sharing** Stream motion at a display-aware target of up to 60 FPS, show the delivered frame rate, avoid resending still images and keep screen taps aligned in full screen. Retain low-data and high-detail choices.
+- **Brief interruptions** Recover a paired session on its permitted routes, release held input and reopen screen and transfer connections. Respect an explicit disconnect or revocation.
+- **Large folders** Search and sort the whole shared folder on Windows. Show one page at a time on Android, jump to a page and keep selections across pages.
 
 The PC companion runs in the signed-in desktop session. The PC must be awake. The owner controls which files and capabilities are available.

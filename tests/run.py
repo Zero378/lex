@@ -21,6 +21,7 @@ def main():
     parser.add_argument("--benchmark-upload", action="store_true", help="Measure five verified local uploads after one warmup")
     parser.add_argument("--json-jar", type=Path, help="Use a cached org.json 20240303 JAR")
     parser.add_argument("--tls-jar", type=Path, help="Use a cached Conscrypt 2.10.0 JVM JAR")
+    parser.add_argument("--video-lib", type=Path, help="Linux liblexvp8.so built with pc/native/build.sh linux")
     args = parser.parse_args()
     if args.mib < 4:
         parser.error("Use at least 4 MiB")
@@ -58,6 +59,10 @@ def main():
             probe.bind(("127.0.0.1",0))
             port = probe.getsockname()[1]
         env = dict(os.environ, LEX_RELAY_SECRET=secrets.token_hex(32), SSL_CERT_FILE=str(work/"ca.pem"))
+        if args.video_lib:
+            codec = args.video_lib.resolve(strict=True)
+            assert codec.name == "liblexvp8.so"
+            env.update(LEX_TEST_VIDEO="1", LD_LIBRARY_PATH=str(codec.parent))
         import sys
         relay = sp.Popen([sys.executable,str(ROOT/"relay/relay.py"),"--bind","127.0.0.1","--port",str(port),
                           "--cert","leaf.pem","--key","leaf.key"], cwd=work, env=env)
@@ -70,6 +75,13 @@ def main():
             run(["java","-Djavax.net.ssl.trustStore="+str(work/"trust.p12"),"-Djavax.net.ssl.trustStorePassword=fixturepass",
                  "-cp",os.pathsep.join([".",libraries]),"NetworkChecks",tmp,str(port),str(args.mib),str(fixture),
                  "benchmark" if args.benchmark_upload else "checks"], env=env, timeout=600)
+            if args.video_lib and not args.benchmark_upload:
+                for name, count in [("local", 120), ("relay", 45), ("relay-motion", 240)]:
+                    result = run(["ffmpeg", "-v", "error", "-xerror", "-i", name+".ivf", "-f", "framemd5", "-"],
+                                 stdout=sp.PIPE, text=True, timeout=30)
+                    frames = [line.split(",")[-1] for line in result.stdout.splitlines() if not line.startswith("#")]
+                    assert len(frames) == count and len(set(frames)) > count * 0.9, "Missing or frozen frames"
+                    print(f"PASS {name} VP8 decoded {count} frames with {len(set(frames))} distinct pictures")
         finally:
             relay.terminate()
             relay.wait(timeout=5)

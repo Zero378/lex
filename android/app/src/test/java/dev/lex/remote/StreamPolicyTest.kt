@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StreamPolicyTest {
+    @Test fun videoTargetsDisplayDivisorsWithA60FpsCeiling() {
+        assertEquals(60, videoRate(59.94f))
+        assertEquals(60, videoRate(120f))
+        assertEquals(45, videoRate(90f))
+        assertEquals(48, videoRate(144f))
+        assertEquals(30, videoRate(30f))
+        assertEquals(60, videoRate(Float.NaN))
+    }
+
+    @Test fun retryIsBoundedAndNeverRelogsAfterAccessOrIdentityFailure() {
+        assertEquals(listOf(800L,1600L,3200L,6400L,null), (0..4).map(::retryDelay))
+        assertTrue(transportLost(java.net.SocketTimeoutException()))
+        assertTrue(transportLost(java.io.EOFException()))
+        assertFalse(transportLost(Link.Rejected("Owner ended the session")))
+        assertFalse(transportLost(javax.net.ssl.SSLHandshakeException("Certificate changed")))
+        assertFalse(transportLost(java.io.IOException(java.security.cert.CertificateException())))
+        assertFalse(transportLost(IllegalStateException()))
+    }
+
     @Test fun autoStepsDownQuicklyButOnlyRecoversAfterSustainedGoodDelivery() {
         val policy = StreamPolicy(true)
         fun sample(ms: Long) = policy.delivered(Quality.Auto, 100000, ms)
@@ -40,7 +59,7 @@ class StreamPolicyTest {
         assertNull(meter.sample(900, 400))
         assertNull(meter.sample(600, 1350))
         val first = checkNotNull(meter.sample(0, 1600))
-        assertEquals(1000L, first.jpegBytesPerSecond)
+        assertEquals(1000L, first.bytesPerSecond)
         assertEquals(2 / 1.5f, first.imagesPerSecond, .0001f)
         assertEquals(StreamStats(0f, 0), meter.sample(0, 3100))
     }

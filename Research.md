@@ -1,5 +1,7 @@
 # Designing Lex for a small screen and a variable connection
 
+> This study describes 0.3.0. For the newer VP8 stream, recovery policy and measurements, see [Architecture](Architecture.md#streaming-recovery-and-large-folders-in-050) and [Verification](TESTING.md).
+
 Product and engineering review for Lex 0.3.0 · 12 December 2026
 
 The [0.4.0 follow-up](docs/Feature-review.md) reviews KDE Connect and Phone Link, shows the new interface and ranks future additions.

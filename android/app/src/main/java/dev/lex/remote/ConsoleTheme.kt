@@ -16,12 +16,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+// Wait for key-up before a form disappears so Enter cannot also trigger the next focused button.
+internal fun Modifier.submitOnEnter(submit: () -> Unit) = onPreviewKeyEvent {
+    val enter = it.key == Key.Enter || it.key == Key.NumPadEnter
+    if (enter && it.type == KeyEventType.KeyUp) submit()
+    enter
+}
 
 internal val consoleColors = darkColorScheme(
     primary = Color(0xFF9CE6BC), onPrimary = Color(0xFF0B3021),
