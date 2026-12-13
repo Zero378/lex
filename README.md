@@ -4,9 +4,9 @@ Use an Android phone as a touchpad and keyboard for your Windows PC. A local ses
 
 ## Install the builds
 
-**Current version · [v0.5.0](https://github.com/Zero378/lex/tree/v0.5.0)** · [Version history and older downloads](#version-history)
+**Current version · [v0.6.0](https://github.com/Zero378/lex/tree/v0.6.0)** · [Version history and older downloads](#version-history)
 
-Lex 0.5.0 keeps existing pairings. Update both apps for [smoother screen sharing, automatic reconnection and large-folder browsing](#new-in-050). The [verification record](TESTING.md) includes SHA-256 checksums and test results.
+Update both apps for [picture in picture, live media controls and per-PC settings](#new-in-060). Install over your existing copies to keep your pairings. Battery sharing, ringing and player details are off by default. The [verification record](TESTING.md) includes SHA-256 checksums and test results.
 
 ### Android phone
 
@@ -14,7 +14,7 @@ On Android 8.0 or newer, download the APK and open **Downloads → Lex.apk**. If
 
 ### Windows PC
 
-On x64 Windows, download the self-contained executable. Close Lex before updating an existing installation. With the file saved as `Downloads\Lex.Windows.exe`, run the PowerShell commands below to install and start the companion under your Windows account. [Download Lex.Windows.exe](https://github.com/Zero378/lex/raw/refs/heads/main/out/windows/Lex.Windows.exe)
+On x64 Windows 10 (version 1809 or later) or Windows 11, download the unsigned, self-contained executable. Before updating, close the main window or right-click the tray icon and select **Exit Lex**. With the file saved as `Downloads\Lex.Windows.exe`, run the PowerShell commands below to install and start the companion under your Windows account. [Download Lex.Windows.exe](https://github.com/Zero378/lex/raw/refs/heads/main/out/windows/Lex.Windows.exe)
 
 ~~~powershell
 $lexDir = Join-Path $env:LOCALAPPDATA 'Programs\Lex'
@@ -50,12 +50,13 @@ Each [Git tag](https://github.com/Zero378/lex/tags) points to the original sourc
 | [v0.2.0](https://github.com/Zero378/lex/tree/v0.2.0) | [`9187ff6`](https://github.com/Zero378/lex/commit/9187ff6e6454f8c9aaeea813442c77c441354635) | Redesigned controls, full-screen viewing, faster uploads and in-app install guides | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.2.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.2.0/out/windows/Lex.Windows.exe) |
 | [v0.3.0](https://github.com/Zero378/lex/tree/v0.3.0) | [`7f5ecdc`](https://github.com/Zero378/lex/commit/7f5ecdce9946303531c56162d267062bf6e359bd) | Adaptive streaming, precision magnifier, screen pause, quick keyboard, presentation controls and batch downloads | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.3.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.3.0/out/windows/Lex.Windows.exe) |
 | [v0.4.0](https://github.com/Zero378/lex/tree/v0.4.0) | [`c2cec3b`](https://github.com/Zero378/lex/commit/c2cec3b77ca8a8043214e156c7a3e8c80aaa1be8) | Redesigned pairing, live permissions, touchpad preferences, media controls, shared text and file recipient checks | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.4.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.4.0/out/windows/Lex.Windows.exe) |
-| **[v0.5.0](https://github.com/Zero378/lex/tree/v0.5.0)** | [`4b2641a`](https://github.com/Zero378/lex/commit/4b2641a50cf35808c35eb3e31b16a4dcfcfb9d1e) | Smooth VP8 video, automatic reconnection and paged search for large folders | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.5.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.5.0/out/windows/Lex.Windows.exe) |
+| [v0.5.0](https://github.com/Zero378/lex/tree/v0.5.0) | [`4b2641a`](https://github.com/Zero378/lex/commit/4b2641a50cf35808c35eb3e31b16a4dcfcfb9d1e) | Smooth VP8 video, automatic reconnection and paged search for large folders | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.5.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.5.0/out/windows/Lex.Windows.exe) |
+| **[v0.6.0](https://github.com/Zero378/lex/tree/v0.6.0)** | [`f2ffc1b`](https://github.com/Zero378/lex/commit/f2ffc1b57e5dc33f1ea62b8f34c7e842d43f6bbc) | Picture in picture, Now playing, per-PC settings, optional phone status and Windows tray controls | [APK](https://github.com/Zero378/lex/raw/refs/tags/v0.6.0/out/android/Lex.apk) | [EXE](https://github.com/Zero378/lex/raw/refs/tags/v0.6.0/out/windows/Lex.Windows.exe) |
 
 ### Which version am I using?
 
 - **Android** — In 0.4.0 and later, look under **Lex** on the connection screen or tap the page title during a session. You can also open **Settings → Apps → Lex** on Android.
-- **Windows** — In 0.4.0 and later, check the sidebar under **Lex**. You can also right-click `Lex.Windows.exe` and open **Properties → Details → File version**. The first release, v0.1.0, used the .NET default `1.0.0.0`. The 0.5.0 executable shows `0.5.0.0`.
+- **Windows** — In 0.4.0 and later, check the sidebar under **Lex**. You can also right-click `Lex.Windows.exe` and open **Properties → Details → File version**. The first release, v0.1.0, used the .NET default `1.0.0.0`. The current executable shows `0.6.0.0`.
 - **Source checkout** — Run these commands in the repository to fetch the tags, show the nearest release and identify your exact working revision.
 
 ~~~sh
@@ -65,6 +66,25 @@ git describe --tags --match "v[0-9]*" --always --dirty
 ~~~
 
 For example, `v0.3.0-1-gabcdef0` means your checkout is one commit past v0.3.0 at commit `abcdef0`. A `-dirty` suffix indicates uncommitted changes to tracked files.
+
+## New in 0.6.0
+
+| Choose how each PC opens | See what is playing |
+| --- | --- |
+| <img src="docs/images/customize.png" width="315" alt="Customize PC with the Screen start page selected and separate battery and ringing switches"> | <img src="docs/images/now-playing.png" width="315" alt="Track title, progress slider, ten-second jumps, playback, volume and clipboard controls"> |
+
+- **Personalize a PC** from **⋯ → Customize PC**, or tap the page title during a session. Set a nickname and pick a start page. A first connection still opens the touchpad. Shared documents open Files first. If your preferred page lacks permission, Lex opens Touchpad or Controls.
+- **Find a phone nearby** by enabling **Ring this phone** in Customize PC. With a local session and sound on, select **Devices → Ring phone** on Windows. Either side can stop it. Ringing lasts up to 15 seconds, respects silent mode and Do Not Disturb, and has a 30-second cooldown between starts. **Share battery** separately shows charge level and charging status on Windows during a session.
+- **Control playback** from **Controls**. In Windows **Devices**, enable **Show Now playing** for this phone and apply permissions to share track details. With input access and a compatible player you can drag the slider or jump ten seconds. Hold volume up or down to repeat. Basic media keys work with input permission alone. Audio stays on the PC.
+- **Keep the PC visible** from **Screen → Display → Picture in picture** on supported phones. The floating window is view-only. Expand it using Android’s controls. VP8 uses a smaller picture while floating and restores the normal size when expanded.
+- **Keep Lex running on Windows** with **Move to tray**. Double-click the icon or launch Lex again to reopen it. Right-click the icon to pause screen sharing, disconnect or quit. Closing the main window exits Lex.
+- **Remove an old PC** from **⋯ → Forget PC**. If names match, compare the PC ID with the one in the Windows sidebar. This removes the saved address, routes and preferences on this phone and stops queued transfers. Files stay in place. Use **Revoke phone** on the PC to withdraw trust.
+
+The full-screen playback panel keeps the timeline and controls within reach in landscape.
+
+<img src="docs/images/playback.png" width="720" alt="Full-screen desktop with track position and playback controls side by side">
+
+*These Android screenshots use simulated desktop and player data.*
 
 ## New in 0.5.0
 
@@ -87,7 +107,7 @@ For example, `v0.3.0-1-gabcdef0` means your checkout is one commit past v0.3.0 a
 *Android screenshots use a simulated session. The [KDE Connect and Phone Link review](docs/Feature-review.md) explains the design decisions and ranks ideas for future releases.*
 
 - **Find a PC.** A saved computer that answers discovery now shows **Nearby** with its current address. Choose **Local** to try this address first. Windows shows the time remaining to scan the pairing code.
-- **Check access.** During a session, tap the page title to see the route, round-trip time and four permissions. Use **Devices** on Windows to change them.
+- **Check access.** During a session, tap the page title to see the route, round-trip time and permissions. Use **Devices** on Windows to change them.
 - **Share a link.** Select text or a URL on Android and choose **Share → Lex**. Connect if needed, check the PC name and tap **Copy to PC** or **Discard**. Enable **Share clipboard** on Windows first. The limit is 16,000 characters. Links stay as plain text.
 - **Send files.** Check the recipient in **Files** on Windows. Lex asks for confirmation if the connected phone differs from the selection in **Devices**. A changed recipient while picking files stops the send. The Android **Files** badge counts pending transfers.
 
@@ -122,7 +142,7 @@ Each new phone starts with input access. Select the phone in **Devices**, choose
 
 | Task | How to use it |
 | --- | --- |
-| Mouse and keyboard | Tap to click, tap twice to double-click, tap with two fingers to right-click, slide two fingers to scroll, or hold and drag. Tap the sliders beside **Right click** to adjust **Sensitivity**, **Reverse scrolling** and **Tap feedback**. In **Keyboard**, enter Unicode text and tap **Send text**. Tap a modifier to hold it and tap again to release it. |
+| Mouse and keyboard | Tap to click, tap twice to double-click, tap with two fingers to right-click, slide two fingers to scroll, or hold and drag. Tap the sliders beside **Right click** to adjust **Sensitivity**, **Reverse scrolling** and **Tap feedback**. Optional **Pointer acceleration** slows precise movements and boosts fast swipes. In **Keyboard**, enter Unicode text and tap **Send text**. Tap a modifier to hold it and tap again to release it. |
 | Send files to Windows | Enable **Send and retrieve files**. Choose **Lex** in Android’s Share menu or use **Files → Send files to PC**. Windows saves to the folder shown in **Files → Receive on this PC**. Select **Open folder** to view it. |
 | Retrieve files on Android | On the phone, choose **Files → Phone receive folder** and select a writable subfolder that supports renaming. Drop files onto the companion window to offer them to the connected or selected phone. To browse later, choose **Choose shared folder…** on Windows, then **Refresh** and **Retrieve** on the phone. |
 | Retrieve a batch | In **Files on PC**, search by name or extension. The sliders sort by name or size. Tap **Select**, tick files or use **Select shown**. Selections carry across pages, searches and sort changes. **Select shown** applies to the visible page. Review the combined size and tap **Retrieve**. **Done** exits selection without downloading. |
@@ -133,14 +153,15 @@ Each new phone starts with input access. Select the phone in **Devices**, choose
 
 **Devices → Pause screen sharing for all phones** stops sending new pictures until you uncheck it or restart the companion. The phone clears its viewer when the pause reply arrives. File, input and clipboard permissions stay active.
 
-**Disconnect session** ends the current session, including its file and screen connections. During a network interruption, **Stop reconnecting** closes the 45-second recovery window. **Revoke phone** also removes the phone’s trust. Windows releases injected keys and mouse buttons on disconnect or after the idle timeout for a silent link failure.
+**Disconnect session** ends the current session, including its file, screen and player connections. During a network interruption, **Stop reconnecting** closes the 45-second recovery window. **Revoke phone** also removes the phone’s trust. Windows releases injected keys and mouse buttons on disconnect or after the idle timeout for a silent link failure.
 
 Changing the receive or shared folder in Windows ends the current session. Reconnect from your phone to use the new folder.
 
 ## Full-screen controls
 
-Open **Screen → Full screen**. The app rotates to landscape and hides the controls after a few seconds. A two-finger tap shows or hides them. Use Android Back or **Exit full screen** to return.
+Open **Screen → Full screen**. The app rotates to landscape and hides the controls after a few seconds. A two-finger tap shows or hides them. Select **Display → Keep controls visible** to disable the timeout. Use Android Back or **Exit full screen** to return.
 
+- With input permission, tap the playback icon to control the PC while watching. Tap outside the panel or use Back to dismiss it.
 - **Display → Fit entire screen** shows the whole desktop. **Fill display** uses the full phone screen while preserving the monitor’s proportions. Reselect either mode to reset zoom.
 - **Touch** lets you tap the image to click and hold to right-click. Pinch to zoom and drag to pan. Tapping a black border does nothing.
 - **Touch → Precision** lets you move a green crosshair by dragging. The magnifier appears during the drag. Lift your finger, then tap anywhere on the image to click at the crosshair. Hold to right-click. Use two fingers to pan while zoomed. The white arrow shows the last visible Windows pointer on this monitor.
