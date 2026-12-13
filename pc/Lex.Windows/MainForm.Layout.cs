@@ -16,6 +16,7 @@ internal sealed partial class MainForm
 
     private readonly Label title = Caption("Devices", 23, true);
     private readonly Label connection = Caption("Disconnected"), notice = Caption("Ready for a local connection.");
+    private readonly Label ringHint = Caption("To ring locally, enable Ring this phone in Customize PC on Android and turn on sound. Allow 30 seconds between rings.", 9);
     private readonly Label transfer = Caption("No file activity yet."), transferDetail = Caption("");
     private readonly Label receiver = Caption(""), shared = Caption("");
     private readonly Label emptyPhones = Caption("1   Connect both devices to the same Wi-Fi or phone hotspot.\n\n" +
@@ -30,12 +31,13 @@ internal sealed partial class MainForm
     private readonly TableLayoutPanel permissions = Section("Phone permissions");
     private readonly TextBox direct = Field("Direct address", "pc.example.org:47832"),
         relay = Field("Relay address", "relay.example.org:443"), secret = Field("Relay registration secret", "");
-    private Button disconnect = null!, pause = null!, chooseFiles = null!;
+    private Button ringPhone = null!, disconnect = null!, pause = null!, chooseFiles = null!;
 
     private void BuildWindow()
     {
         SuspendLayout();
         Text = "Lex · Windows companion";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Segoe UI", 10);
@@ -76,10 +78,13 @@ internal sealed partial class MainForm
         var computer = Stack();
         computer.Dock = DockStyle.Bottom;
         computer.Padding = new Padding(6, 0, 0, 6);
-        var pcLabel = Caption("This PC", 9);
+        var pcLabel = Caption("This PC  ·  ID " + host.Pin[..8].ToUpperInvariant(), 9);
         pcLabel.ForeColor = Mint;
         var pcName = Caption(Environment.MachineName, 10, true);
         pcName.ForeColor = Color.White;
+        var toTray = ActionButton("Move to tray", MoveToTray, primary: true);
+        toTray.Margin = new Padding(2, 0, 0, 12);
+        computer.Controls.Add(toTray);
         computer.Controls.Add(pcLabel);
         computer.Controls.Add(pcName);
         sidebar.Controls.Add(computer);
@@ -95,10 +100,23 @@ internal sealed partial class MainForm
         var workspace = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
         shell.Controls.Add(workspace, 1, 1);
 
-        var devices = AddPage(nav, workspace, "Devices", "\uE772", BuildDevices());
-        AddPage(nav, workspace, "Files", "\uE8B7", BuildFiles());
-        AddPage(nav, workspace, "Internet access", "\uE774", BuildNetwork());
-        AddPage(nav, workspace, "Install guide", "\uE736", BuildInstallGuide());
+        var devices = AddPage(nav, workspace, "Devices", BuildDevices(), (g, p) => {
+            g.DrawRectangle(p, 6, 2, 12, 20);
+            g.DrawLine(p, 11, 18, 13, 18);
+        });
+        AddPage(nav, workspace, "Files", BuildFiles(), (g, p) => {
+            g.DrawPolygon(p, new Point[] { new(2, 4), new(9, 4), new(12, 7), new(22, 7), new(22, 20), new(2, 20) });
+            g.DrawLine(p, 2, 10, 22, 10);
+        });
+        AddPage(nav, workspace, "Internet access", BuildNetwork(), (g, p) => {
+            g.DrawEllipse(p, 2, 2, 20, 20);
+            g.DrawEllipse(p, 8, 2, 8, 20);
+            g.DrawLine(p, 2, 12, 22, 12);
+        });
+        AddPage(nav, workspace, "Install guide", BuildInstallGuide(), (g, p) => {
+            g.DrawPolygon(p, new Point[] { new(2, 4), new(12, 6), new(22, 4), new(22, 19), new(12, 21), new(2, 19) });
+            g.DrawLine(p, 12, 6, 12, 21);
+        });
         devices.Checked = true;
 
         notice.BackColor = Color.FromArgb(226, 235, 228); notice.ForeColor = Ink;
@@ -107,7 +125,7 @@ internal sealed partial class MainForm
         ResumeLayout(true);
     }
 
-    private RadioButton AddPage(TableLayoutPanel nav, Panel workspace, string label, string glyph, TableLayoutPanel body)
+    private RadioButton AddPage(TableLayoutPanel nav, Panel workspace, string label, TableLayoutPanel body, Action<Graphics, Pen> drawIcon)
     {
         var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Visible = false,
             Padding = new Padding(24, 2, 24, 12), AccessibleName = label };
@@ -117,10 +135,15 @@ internal sealed partial class MainForm
             UseVisualStyleBackColor = false, BackColor = Rail, ForeColor = Color.White,
             Margin = new Padding(0, 2, 0, 2), Padding = new Padding(37, 9, 4, 9) };
         item.Paint += (_, e) => {
-            using var font = new Font("Segoe MDL2 Assets", 12);
-            var bounds = new Rectangle(0, 0, item.Padding.Left, item.Height);
-            TextRenderer.DrawText(e.Graphics, glyph, font, bounds, item.Checked ? Color.White : Mint,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            var g = e.Graphics;
+            var state = g.Save();
+            float scale = item.DeviceDpi / 120f;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TranslateTransform(item.Padding.Left / 2f - 12 * scale, item.Height / 2f - 12 * scale);
+            g.ScaleTransform(scale, scale);
+            using var pen = new Pen(item.Checked ? Color.White : Mint, 1.8f) { LineJoin = System.Drawing.Drawing2D.LineJoin.Round };
+            drawIcon(g, pen);
+            g.Restore(state);
         };
         item.FlatAppearance.BorderSize = 0;
         item.FlatAppearance.CheckedBackColor = Pine;
@@ -138,7 +161,13 @@ internal sealed partial class MainForm
         var page = Stack();
         var devices = Section("Phone connection");
         disconnect = ActionButton("Disconnect session", host.Disconnect);
-        devices.Controls.Add(Row(ActionButton("Pair a phone", OpenPairing, primary: true), disconnect));
+        ringPhone = ActionButton("Ring phone", () => {
+            if (ringPhone.Tag is not PhoneStatus shown || !host.RingPhone(shown.Session, !shown.Ringing))
+                Report("Phone connection changed. Check the connected phone and try again.");
+        });
+        devices.Controls.Add(Row(ActionButton("Pair a phone", OpenPairing, primary: true), disconnect, ringPhone));
+        ringHint.ForeColor = Muted;
+        devices.Controls.Add(ringHint);
         emptyPhones.ForeColor = Muted;
         emptyPhones.Margin = new Padding(3, 14, 3, 8);
         devices.Controls.Add(emptyPhones);
@@ -157,7 +186,8 @@ internal sealed partial class MainForm
         devices.Controls.Add(pauseScreen);
         page.Controls.Add(devices);
         foreach (var (access, label) in new[] { (Access.Input, "Mouse, keyboard and media"), (Access.Files, "Send and retrieve files"),
-                     (Access.Clipboard, "Share clipboard"), (Access.Screen, "View screen") })
+                     (Access.Clipboard, "Share clipboard"), (Access.Screen, "View screen"),
+                     (Access.Media, "Show Now playing (title, artist and progress)") })
         {
             grants[access] = new CheckBox { Text = label, AutoSize = true };
             permissions.Controls.Add(grants[access]);
@@ -286,8 +316,10 @@ internal sealed partial class MainForm
         ActionButton(text, () => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose());
     private static FlowLayoutPanel Row(params Control[] controls)
     {
-        var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
-            WrapContents = true, Margin = new Padding(3, 3, 0, 3) };
-        row.Controls.AddRange(controls); return row;
+        var row = new FlowLayoutPanel { Dock = DockStyle.Top, WrapContents = true, Margin = new Padding(3, 3, 0, 3) };
+        // Measure wrapping at the actual column width, including when buttons appear or disappear.
+        row.Layout += (_, _) => row.Height = row.GetPreferredSize(new Size(row.ClientSize.Width, 0)).Height;
+        row.Controls.AddRange(controls);
+        return row;
     }
 }

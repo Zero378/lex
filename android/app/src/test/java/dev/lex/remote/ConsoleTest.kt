@@ -1,6 +1,11 @@
 package dev.lex.remote
 
 import android.content.Intent
+import androidx.activity.compose.setContent
+import androidx.core.view.descendants
+import android.view.ViewGroup
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.SemanticsActions
 import android.graphics.Bitmap
 import android.view.TextureView
 import androidx.test.platform.app.InstrumentationRegistry
@@ -15,6 +20,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w393dp-h852dp-port-xxhdpi")
@@ -128,10 +134,13 @@ class ConsoleTest {
         ui.onNodeWithContentDescription("Touchpad settings").performClick()
         ui.onNodeWithText("Reverse scrolling").assertIsOff().performClick()
         ui.onNodeWithText("Tap feedback").assertIsOff().performClick()
+        ui.onNodeWithText("Pointer acceleration").assertIsOff().performClick()
+        ui.onNodeWithText("Slide slowly", substring = true).assertExists()
         ui.onNodeWithText("Done").performClick()
         ui.runOnIdle {
             assertTrue(model.prefs.getBoolean("reverseScroll", false))
             assertTrue(model.prefs.getBoolean("tapFeedback", false))
+            assertTrue(model.prefs.getBoolean("acceleration", false))
             model.live.value = model.live.value?.copy(permissions = 1)
         }
         ui.onNode(hasStateDescription("1 pending transfer")).assertDoesNotExist()
@@ -186,6 +195,7 @@ class ConsoleTest {
 
     @Test @Config(qualifiers = "w852dp-h393dp-land-xxhdpi")
     fun twoFingerTapRestoresHiddenControlsInLandscape() {
+        ui.runOnIdle { model.prefs.edit().putBoolean("keepControls", false).apply() }
         showSession()
         ui.onNodeWithContentDescription("Screen").performClick()
         ui.onNodeWithText("Full screen").performClick()
@@ -360,5 +370,157 @@ class ConsoleTest {
         ui.onNodeWithText("Display").performClick()
         ui.onNodeWithText("High detail").assertDoesNotExist()
         ui.onNodeWithText("Standard").assertExists()
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun customizePcByCertificateAndRespectPermissionsAndFileShares() {
+        val desk = Pc("a".repeat(64), "Office", listOf("192.168.1.15"))
+        val other = desk.copy(pin = "b".repeat(64), hosts = listOf("192.168.1.16"))
+        ui.runOnIdle { model.pcs.value = listOf(desk, other) }
+        ui.onAllNodesWithContentDescription("More connection options")[0].performClick()
+        ui.onNodeWithText("Customize PC").performClick()
+        ui.onNodeWithText("Nickname on this phone").performTextInput("Studio")
+        ui.onNodeWithText("Touchpad").assertIsSelected()
+        ui.onNodeWithText("Presentation").performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("Share battery").assertIsOff().performClick()
+        ui.onNodeWithText("Ring this phone").assertIsOff().performClick()
+        ui.onNodeWithText("Save").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Studio").assertExists()
+        ui.onNodeWithText("Opens Presentation").assertExists()
+        ui.runOnIdle {
+            val saved = PcOptions.read(model.prefs, desk.pin)
+            assertEquals(PcOptions("Studio", Page.Presentation, true, true), saved)
+            assertEquals(PcOptions(), PcOptions.read(model.prefs, other.pin))
+            assertFalse(model.phone.ping(false, saved).has("canRing"))
+            assertFalse(model.phone.ping(true, PcOptions()).has("battery"))
+            assertFalse(model.phone.ping(true, PcOptions()).has("canRing"))
+            model.startPage(desk.pin, 8)
+            assertEquals(Page.Controls, model.page.value)
+            model.showSharedFiles()
+            model.startPage(desk.pin, 15)
+            assertEquals(Page.Files, model.page.value)
+            model.startPage(desk.pin, 15)
+            model.live.value = Live("Office", "Local", 15, pin = desk.pin, presenter = true, phone = true)
+        }
+        ui.onNodeWithText("Start show").assertIsDisplayed()
+        ui.onNodeWithText("Local · Studio").assertExists()
+        ui.onNodeWithContentDescription("Connection details").performClick()
+        ui.onNodeWithText("Customize PC").performScrollTo().performClick()
+        ui.onNodeWithText("Ring this phone").assertIsOn()
+    }
+
+    @Test @Config(qualifiers = "w320dp-h640dp-port-xhdpi")
+    fun seekBarSkipsRespectTrackBoundsAndReadOnlyAccess() {
+        var requested = -1L
+        var pressed = ""
+        val track = Track("first", "Night train", "Piano", 5000, 120000, true, true)
+        fun render(input: Boolean) = ui.runOnIdle {
+            ui.activity.setContent {
+                MaterialTheme(colorScheme = consoleColors) {
+                    MediaDeck(track, input, null, null, { pressed = it }) { id, ms ->
+                        assertEquals("first", id)
+                        requested = ms
+                    }
+                }
+            }
+        }
+        render(true)
+        ui.onNodeWithText("0:05").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Back 10 seconds").performClick()
+        ui.runOnIdle { assertEquals(0L, requested) }
+        ui.onNodeWithContentDescription("Forward 10 seconds").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(15000L, requested) }
+        ui.onNodeWithContentDescription("Playback position").performSemanticsAction(SemanticsActions.SetProgress) { it(.75f) }
+        ui.onNodeWithContentDescription("Play / pause").performClick()
+        ui.runOnIdle { assertEquals(90000L, requested); assertEquals("PlayPause", pressed) }
+        render(false)
+        ui.onNodeWithText("Night train").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Playback position").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Play / pause").assertDoesNotExist()
+    }
+
+    @Test @Config(qualifiers = "w640dp-h320dp-land-xhdpi")
+    fun fullScreenPlayerKeepsSeekAndVolumeTogetherOnShortDisplays() {
+        val track = Track("clip", "Night train", "Piano", 113000, 120000, true, true)
+        var requested = -1L
+        ui.runOnIdle {
+            ui.activity.setContent {
+                MaterialTheme(colorScheme = consoleColors) {
+                    MediaDeck(track, true, null, null, {}, overlay = true) { _, ms -> requested = ms }
+                }
+            }
+        }
+        ui.onNodeWithText("Night train").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Playback position").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Volume up").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Forward 10 seconds").performClick()
+        ui.runOnIdle { assertEquals(120000L, requested) }
+    }
+
+    @Test fun forgetRemovesOnlyTheConfirmedIdentityAndStopsAutomaticTransfers() {
+        val old = Pc("a".repeat(64), "Office", listOf("192.168.1.15"), ticket = "old")
+        val desk = old.copy(pin = "b".repeat(64), ticket = "new")
+        val upload = Transfer("queued", old.pin, "file", true)
+        val other = upload.copy(id = "other", pin = desk.pin)
+        ui.runOnIdle {
+            model.pcs.value = listOf(old, desk)
+            model.customize(old.pin, PcOptions("Old PC", Page.Screen, true, true))
+            model.customize(desk.pin, PcOptions("Current PC", Page.Files))
+            model.prefs.edit().putBoolean("display." + old.pin + ".Local.fill", true)
+                .putBoolean("display." + desk.pin + ".Local.fill", true).apply()
+            model.files.jobs.value = listOf(upload, other)
+        }
+        fun ask() {
+            ui.onAllNodesWithContentDescription("More connection options")[0].performClick()
+            ui.onNodeWithText("Forget PC").performClick()
+            ui.onNodeWithText("Forget Old PC?").assertIsDisplayed()
+        }
+        ask()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.onNodeWithText("Old PC").assertExists()
+        ask()
+        ui.onNodeWithText("Forget").performClick()
+        ui.onNodeWithText("Old PC").assertDoesNotExist()
+        ui.onNodeWithText("Current PC").assertExists()
+        ui.runOnIdle {
+            assertEquals(listOf(desk), model.pcs.value)
+            assertFalse(model.prefs.getString("pcs", "")!!.contains(old.pin))
+            assertEquals(PcOptions(), PcOptions.read(model.prefs, old.pin))
+            assertEquals("Current PC", PcOptions.read(model.prefs, desk.pin).nickname)
+            assertFalse(model.prefs.contains("display." + old.pin + ".Local.fill"))
+            assertTrue(model.prefs.contains("display." + desk.pin + ".Local.fill"))
+            assertEquals(listOf(upload.copy(state = "Canceled"), other), model.files.jobs.value)
+        }
+    }
+
+    @Test fun floatingScreenHidesTheControlsAndHonorsPrivacyPause() {
+        ui.runOnIdle { model.prefs.edit().putBoolean("keepControls", false).apply() }
+        showSession()
+        ui.onNodeWithText("Screen").performClick()
+        ui.onNodeWithText("Full screen").performClick()
+        ui.onNodeWithText("Display").performClick()
+        ui.onNodeWithText("Keep controls visible").performClick()
+        ui.mainClock.advanceTimeBy(7000)
+        ui.onNodeWithContentDescription("Playback controls").assertIsDisplayed().performClick()
+        ui.onNodeWithContentDescription("Play / pause").assertIsDisplayed()
+        ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithContentDescription("Play / pause").assertDoesNotExist()
+        fun floating(enabled: Boolean) = ui.runOnIdle {
+            ui.activity.onPictureInPictureModeChanged(enabled, ui.activity.resources.configuration)
+        }
+        floating(true)
+        ui.onNodeWithText("Display").assertDoesNotExist()
+        ui.onNodeWithText("Disconnect").assertDoesNotExist()
+        ui.runOnIdle {
+            val decor = ui.activity.window.decorView as ViewGroup
+            val surface = decor.descendants.filterIsInstance<MonitorView>().single()
+            assertFalse(surface.isClickable)
+            assertTrue(surface.contentDescription.startsWith("Read-only monitor"))
+        }
+        ui.runOnIdle { model.screenPaused.value = true }
+        ui.onNodeWithText("Screen sharing paused on the PC").assertIsDisplayed()
+        ui.runOnIdle { model.screenPaused.value = false }
+        floating(false)
+        ui.onNodeWithText("Exit full screen").assertIsDisplayed()
     }
 }

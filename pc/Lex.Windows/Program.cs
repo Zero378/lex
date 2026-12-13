@@ -12,7 +12,13 @@ internal static class Program
     {
         ApplicationConfiguration.Initialize();
         using var single = new Mutex(true, @"Local\Lex.Desktop", out bool owner);
-        if (!owner) { MessageBox.Show("Lex is already running in this Windows session.", "Lex"); return; }
+        const string restore = @"Local\Lex.Restore";
+        if (!owner)
+        {
+            if (EventWaitHandle.TryOpenExisting(restore, out var signal)) { using (signal) signal.Set(); }
+            else MessageBox.Show("Lex is already running in this Windows session.", "Lex");
+            return;
+        }
         try
         {
             var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lex");
@@ -29,7 +35,14 @@ internal static class Program
                 ? JsonSerializer.Deserialize<Settings>(ReadPrivate(settingsFile), Wire.Json) ?? throw new InvalidDataException("Invalid settings")
                 : new Settings { ReceiveDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Lex") };
             var store = new Store(settings, s => WritePrivate(settingsFile, JsonSerializer.SerializeToUtf8Bytes(s, Wire.Json)));
-            Application.Run(new MainForm(cert, store));
+            using var window = new MainForm(cert, store);
+            using var wake = new EventWaitHandle(false, EventResetMode.AutoReset, restore);
+            var listener = ThreadPool.RegisterWaitForSingleObject(wake, (_, _) => {
+                try { window.BeginInvoke(window.RestoreWindow); }
+                catch (InvalidOperationException) { /* Window closed. */ }
+            }, null, Timeout.Infinite, false);
+            try { Application.Run(window); }
+            finally { listener.Unregister(null); }
         }
         catch (Exception ex) { MessageBox.Show(ex.Message, "Lex could not start", MessageBoxButtons.OK, MessageBoxIcon.Error); }
     }

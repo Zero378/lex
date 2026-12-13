@@ -10,6 +10,8 @@ public sealed partial class Host(X509Certificate2 certificate, Store store, IDes
     private sealed record Session(string Key, Route Route, string Id, CancellationTokenSource Life)
     {
         public FolderIndex Index { get; } = new();
+        public PhoneStatus Phone { get; set; } = new(Id, null, false, false, false);
+        public long RingUntil { get; set; }
     }
     private readonly object gate = new();
     private Session? current;
@@ -18,11 +20,44 @@ public sealed partial class Host(X509Certificate2 certificate, Store store, IDes
     public bool Recoverable { get { lock (gate) return recovery?.Until > Environment.TickCount64; } }
     private DateTime pairingUntil;
     private readonly SemaphoreSlim pairPrompt = new(1);
-    private readonly SemaphoreSlim fileLanes = new(5), screenLanes = new(1);
+    private readonly SemaphoreSlim fileLanes = new(5), screenLanes = new(1), mediaLanes = new(1);
     private readonly HashSet<CancellationTokenSource> transfers = [];
     private readonly FileExchange files = new(store, desktop);
     public string Pin { get; } = Wire.Pin(certificate);
     public string? ActiveKey { get { lock (gate) return current?.Key; } }
+    public PhoneStatus? Phone { get { lock (gate) return current?.Phone; } }
+    public event Action? PhoneChanged;
+
+    // Bind a click to the displayed session. A new connection always needs a new request.
+    public bool RingPhone(string sessionId, bool ring)
+    {
+        lock (gate)
+        {
+            if (current is not { Route: Route.Local } s || s.Id != sessionId || !s.Phone.CanRing) return false;
+            if (s.Phone.Ringing == ring) return true;
+            s.RingUntil = ring ? Environment.TickCount64 + 15000 : 0;
+            s.Phone = s.Phone with { Ringing = ring };
+        }
+        PhoneChanged?.Invoke();
+        return true;
+    }
+
+    private void UpdatePhone(Session session, JsonObject ping)
+    {
+        lock (gate)
+        {
+            if (current != session) return;
+            int? battery = (int?)ping["battery"];
+            if (battery is < 0 or > 100) battery = null;
+            bool allowed = session.Route == Route.Local && ping.Flag("canRing");
+            if (!allowed) session.RingUntil = 0;
+            var info = new PhoneStatus(session.Id, battery, battery.HasValue && ping.Flag("charging"),
+                allowed, session.RingUntil > Environment.TickCount64);
+            if (info == session.Phone) return;
+            session.Phone = info;
+        }
+        PhoneChanged?.Invoke();
+    }
     // The local owner can pause all screen capture for this run, independently of the phone's permissions.
     public volatile bool ScreenPaused;
     private volatile int viewing = -1;
@@ -140,6 +175,7 @@ public sealed partial class Host(X509Certificate2 certificate, Store store, IDes
         var offers = p.Access.HasFlag(Access.Files) ? cfg.Offers.Where(o => o.Key == p.Key).Take(64)
             .Select(o => new { id = Wire.Hash(Path.GetFullPath(o.Path)), name = Path.GetFileName(o.Path), o.Delivery }).ToArray() : [];
         return new { op = "status", session = session.Id, pc = Environment.MachineName, route = session.Route.ToString(),
+            phoneV1 = true, ring = session.Phone.Ringing, mediaV1 = desktop is IMediaDesktop,
             listV2 = true, resumeV1 = true, screenV2 = true, videoV1 = desktop is IVideoDesktop, presenter = true, permissions = (int)p.Access, direct = p.Internet ? cfg.Direct : "", relay = p.Internet ? cfg.Relay : "",
             ticket = p.Internet && cfg.Relay.Length > 0 ? cfg.RelayRoute : "", offers };
     }
@@ -230,10 +266,14 @@ public sealed partial class Host(X509Certificate2 certificate, Store store, IDes
                 }
                 return;
             }
-            if (lane != "files" && lane != "screen") throw new InvalidDataException("Invalid channel");
-            Require(session, lane == "files" ? Access.Files : Access.Screen);
-            var slots = lane == "files" ? fileLanes : screenLanes;
-            if (!await slots.WaitAsync(lane == "screen" ? 1200 : 0, ct)) throw new IOException("Channel busy");
+            var (grant, slots) = lane switch {
+                "files" => (Access.Files, fileLanes),
+                "screen" => (Access.Screen, screenLanes),
+                "media" when desktop is IMediaDesktop => (Access.Media, mediaLanes),
+                _ => throw new InvalidDataException("Invalid channel")
+            };
+            Require(session, grant);
+            if (!await slots.WaitAsync(lane == "files" ? 0 : 1200, ct)) throw new IOException("Channel busy");
             try
             {
                 await tls.Send(new { op = "ok" }, ct);
@@ -245,6 +285,7 @@ public sealed partial class Host(X509Certificate2 certificate, Store store, IDes
                     try { await files.Run(tls, key, session.Index, transfer.Token); }
                     finally { lock (gate) transfers.Remove(transfer); }
                 }
+                else if (lane == "media") await Media(tls, session, (IMediaDesktop)desktop, ct);
                 else
                 {
                     try { await Screen(tls, session, ct); }
@@ -274,7 +315,10 @@ public sealed partial class Host(X509Certificate2 certificate, Store store, IDes
             var m = await s.Read(idle.Token);
             switch (m.Str("op"))
             {
-                case "ping": await s.Send(Profile(session), idle.Token); break;
+                case "ping":
+                    UpdatePhone(session, m);
+                    await s.Send(Profile(session), idle.Token);
+                    break;
                 case "bye": return;
                 case "clipGet": case "clipSet":
                     Require(session, Access.Clipboard);
@@ -293,6 +337,36 @@ public sealed partial class Host(X509Certificate2 certificate, Store store, IDes
                     await s.Send(new { op = "ok" }, idle.Token);
                     break;
             }
+        }
+    }
+
+    // A slow or unresponsive player must never stall the pointer or the heartbeat.
+    private async Task Media(Stream stream, Session session, IMediaDesktop player, CancellationToken ct)
+    {
+        Playback? track = null;
+        while (!ct.IsCancellationRequested)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(10));
+            var token = deadline.Token;
+            var m = await stream.Read(token);
+            var peer = Require(session, Access.Media);
+            switch (m.Str("op"))
+            {
+                case "nowPlaying":
+                    track = await player.NowPlaying(token);
+                    await stream.Send(new { op = "media", track }, token);
+                    break;
+                case "seek":
+                    var position = m.Number("positionMs");
+                    bool applied = peer.Access.HasFlag(Access.Input) && track is { CanSeek: true }
+                        && m.Str("id") == track.Id && m["positionMs"] != null && position >= 0 && position <= track.DurationMs
+                        && await player.Seek(track.Id, position, token);
+                    await stream.Send(new { op = "seek", applied }, token);
+                    break;
+                default: throw new InvalidDataException("Unknown media request");
+            }
+            await Task.Delay(150, ct);
         }
     }
 

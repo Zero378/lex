@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 // Decode straight to a Surface. Callbacks also drain the final frame when the PC becomes idle.
-private class VideoDecoder(surface: Surface, width: Int, height: Int) : Closeable {
+private class VideoDecoder(surface: Surface, val width: Int, val height: Int) : Closeable {
     private val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_VP8)
     private val thread = HandlerThread("Lex video").apply { start() }
     private val buffers = LinkedBlockingQueue<Int>()
@@ -56,7 +56,7 @@ private class VideoDecoder(surface: Surface, width: Int, height: Int) : Closeabl
     }
 }
 
-internal suspend fun RemoteModel.watchVideo(surface: Surface, rendered: AtomicInteger, monitor: Int, fps: Int) =
+internal suspend fun RemoteModel.watchVideo(surface: Surface, rendered: AtomicInteger, monitor: Int, fps: Int, compact: () -> Boolean) =
     withContext(Dispatchers.IO) {
         val s = session ?: return@withContext
         val generation = streamGeneration.incrementAndGet()
@@ -95,10 +95,15 @@ internal suspend fun RemoteModel.watchVideo(surface: Surface, rendered: AtomicIn
                     val w = h.getInt("width")
                     val height = h.getInt("height")
                     val payload = packet.bytes()
-                    if (decoder == null) {
+                    if (decoder == null || decoder.width != w || decoder.height != height) {
                         require(payload != null && payload[0].toInt() and 1 == 0) { "Missing video key frame" }
+                        // The PC changed capture size on a keyframe. Keep the authenticated stream and Surface.
+                        decoder?.close()
+                        decoder = null
                         presented = false
                         rendered.set(0)
+                        bytes = 0
+                        since = now
                         decoder = VideoDecoder(surface, w, height)
                         noOutputSince = now
                     }
@@ -108,7 +113,7 @@ internal suspend fun RemoteModel.watchVideo(surface: Surface, rendered: AtomicIn
                     if (!presented) {
                         if (rendered.get() == 0) {
                             if (now - noOutputSince >= 2500) error("Video decoder produced no picture")
-                            link.videoAck(seq++)
+                            link.videoAck(seq++, compact())
                             continue
                         }
                         presented = true
@@ -130,7 +135,7 @@ internal suspend fun RemoteModel.watchVideo(surface: Surface, rendered: AtomicIn
                     image.value = ScreenImage(null, h.getJSONArray("monitors").strings(), h.getInt("monitor"), pointer, w, height)
                     screenPaused.value = false
                 }
-                link.videoAck(seq++)
+                link.videoAck(seq++, compact())
             }
         } finally {
             closer.cancel()

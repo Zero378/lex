@@ -108,7 +108,9 @@ class Routes(context: Context) {
                             val p = DatagramPacket(ByteArray(1024), 1024)
                             try { sock.receive(p) } catch (_: SocketTimeoutException) { break }
                             val m = runCatching { JSONObject(String(p.data, 0, p.length, Charsets.UTF_8)) }.getOrNull() ?: continue
-                            if (m.optString("app") == "lex" && m.optInt("v") == 1) found += Nearby(m.optString("name", "PC").take(80), p.address.hostAddress!!, m.optString("pin"))
+                            val pin = m.optString("pin")
+                            if (m.optString("app") == "lex" && m.optInt("v") == 1 && pin.matches(Regex("[0-9a-f]{64}")))
+                                found += Nearby(m.optString("name", "PC").take(80), p.address.hostAddress!!, pin)
                         }
                     }
                 }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -54,11 +55,15 @@ internal enum class Page(val title: String, val icon: Int, val permission: Int =
     Keyboard("Keyboard", R.drawable.ic_keyboard, 1),
     Files("Files", R.drawable.ic_folder, 2),
     Screen("Screen", R.drawable.ic_monitor, 8),
-    Controls("Controls", R.drawable.ic_sliders)
+    Controls("Controls", R.drawable.ic_sliders),
+    Presentation("Presentation", R.drawable.ic_monitor, 1)
 }
 
+private val tabs = Page.entries.filterNot { it == Page.Presentation }
+
 @Composable internal fun ConsoleHeader(m: RemoteModel, page: Page, live: Live?, guide: () -> Unit) {
-    var details by remember(live?.name, live?.route) { mutableStateOf(false) }
+    val options by m.options.collectAsState()
+    var details by remember(live?.pin, live?.route) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         val info = if (live == null) Modifier else Modifier.clip(RoundedCornerShape(12.dp))
@@ -76,7 +81,7 @@ internal enum class Page(val title: String, val icon: Int, val permission: Int =
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(Modifier.size(6.dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary))
-                    Text(live.route + " · " + live.name, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Text(live.route + " · " + options[live.pin]?.nickname.orEmpty().ifBlank { live.name }, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -95,6 +100,13 @@ internal enum class Page(val title: String, val icon: Int, val permission: Int =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun ConnectionDetails(m: RemoteModel, live: Live, close: () -> Unit) {
     val ping by m.pingMs.collectAsState()
+    val pcs by m.pcs.collectAsState()
+    val pc = pcs.firstOrNull { it.pin == live.pin }
+    var editing by rememberSaveable(live.pin) { mutableStateOf(false) }
+    if (editing && pc != null) {
+        CustomizePc(m, pc, close)
+        return
+    }
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
@@ -114,8 +126,9 @@ internal enum class Page(val title: String, val icon: Int, val permission: Int =
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("Access on this PC", style = MaterialTheme.typography.titleMedium)
-            listOf(Triple(1, R.drawable.ic_pad, "Input and media"), Triple(2, R.drawable.ic_folder, "Files"),
-                Triple(4, R.drawable.ic_clipboard, "Clipboard"), Triple(8, R.drawable.ic_monitor, "Screen viewing")
+            listOfNotNull(Triple(1, R.drawable.ic_pad, "Input and media"), Triple(2, R.drawable.ic_folder, "Files"),
+                Triple(4, R.drawable.ic_clipboard, "Clipboard"), Triple(8, R.drawable.ic_monitor, "Screen viewing"),
+                if (live.media) Triple(16, R.drawable.ic_playback, "Now playing") else null
             ).forEach { (bit, icon, title) ->
                 val allowed = live.permissions and bit != 0
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -127,6 +140,9 @@ internal enum class Page(val title: String, val icon: Int, val permission: Int =
             }
             Text("To change access, open Devices on Windows, select this phone and apply permissions.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            if (pc != null) OutlinedButton(onClick = { editing = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("Customize PC")
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Lex for Android · v" + BuildConfig.VERSION_NAME, Modifier.weight(1f),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
@@ -156,7 +172,7 @@ internal enum class Page(val title: String, val icon: Int, val permission: Int =
     if (rail) {
         NavigationRail(containerColor = MaterialTheme.colorScheme.surface, windowInsets = WindowInsets(0)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                Page.entries.forEach { p -> NavigationRailItem(
+                tabs.forEach { p -> NavigationRailItem(
                     selected = p == page, onClick = { select(p) },
                     icon = { TabIcon(p, true, pending) },
                     modifier = tabInfo(p).height(52.dp)
@@ -166,7 +182,7 @@ internal enum class Page(val title: String, val icon: Int, val permission: Int =
     } else BoxWithConstraints {
         val space = maxWidth.value / LocalDensity.current.fontScale
         NavigationBar(containerColor = MaterialTheme.colorScheme.surface, windowInsets = WindowInsets(0), tonalElevation = 0.dp) {
-            Page.entries.forEach { p ->
+            tabs.forEach { p ->
                 val label = if (space >= 305) p.title else when (p) {
                     Page.Touchpad -> "Pad"
                     Page.Keyboard -> "Keys"

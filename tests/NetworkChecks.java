@@ -121,6 +121,60 @@ public class NetworkChecks {
             throw new AssertionError("Missing shared file "+name);
         }
     }
+    static void rejectRemoteRing(Control c) throws Exception {
+        synchronized(c) {
+            c.send(msg("ping","canRing",true));
+            check(!owner("ring","session",c.id,"on",true).getBoolean("accepted"),"ring over internet");
+        }
+    }
+
+    static void checkCompanion() throws Exception {
+        String first;
+        try(Link c=tls(local,pin,null,false)) {
+            var profile=c.open(key,"control","");
+            check(profile.getBoolean("phoneV1") && profile.getBoolean("mediaV1"),"companion capabilities");
+            first=profile.getString("session");
+            check(!owner("ring","session",first,"on",true).getBoolean("accepted"),"ring without consent");
+            var ping=msg("ping","battery",84,"charging",true,"canRing",true);
+            c.request(ping);
+            var phone=owner("stats").getJSONObject("phone");
+            check(phone.getInt("battery")==84 && phone.getBoolean("charging"),"phone status");
+            check(owner("ring","session",first,"on",true).getBoolean("accepted") && c.request(ping).getBoolean("ring"),"ring request");
+            check(owner("ring","session",first,"on",false).getBoolean("accepted") && !c.request(ping).getBoolean("ring"),"PC stop");
+            owner("ring","session",first,"on",true);
+            check(!c.request(msg("ping","battery",101)).getBoolean("ring"),"ring after opt-out");
+            check(owner("stats").getJSONObject("phone").isNull("battery"),"invalid battery retained");
+            rejected(()->{try(Link denied=lane(local,null,"media",first)){}});
+            c.send(msg("bye"));
+        }
+        inactive();
+        check(owner("stats").isNull("phone"),"phone status survived disconnect");
+        owner("grant","permissions",16,"internet",false);
+        try(Link c=tls(local,pin,null,false)) {
+            String id=c.open(key,"control","").getString("session");
+            c.request(msg("ping","canRing",true));
+            check(!owner("ring","session",first,"on",true).getBoolean("accepted"),"ring reached replacement session");
+            try(Link media=lane(local,null,"media",id)) {
+                var track=media.request(msg("nowPlaying")).getJSONObject("track");
+                check(track.getString("title").equals("Étude 🎵"),"media title");
+                var seek=msg("seek","id","a","positionMs",30000);
+                check(!media.request(seek).getBoolean("applied"),"seek without input permission");
+                owner("grant","permissions",17,"internet",false);
+                check(!media.request(msg("seek","id","a","positionMs",120001)).getBoolean("applied"),"seek beyond end");
+                check(media.request(seek).getBoolean("applied"),"seek failed");
+                check(media.request(msg("nowPlaying")).getJSONObject("track").getLong("positionMs")==30000,"seek position");
+                owner("track","id","b");
+                check(!media.request(seek).getBoolean("applied"),"stale seek moved replacement track");
+                owner("track","id","");
+                check(media.request(msg("nowPlaying")).isNull("track"),"stale track after player closed");
+                owner("track","id","a");
+                owner("grant","permissions",1,"internet",false);
+                rejected(()->media.request(msg("nowPlaying")));
+            }
+        }
+        inactive();
+        System.out.println("PASS opt-in phone status, local ringing and stop, session isolation, media permission, seek bounds and stale tracks");
+    }
     static void checkRecovery() throws Exception {
         String lost;
         try(Control first = new Control(local,null)) {
@@ -213,6 +267,48 @@ public class NetworkChecks {
         } finally { for(var path:paths) Files.deleteIfExists(path); }
     }
 
+    static void writePicture(OutputStream out, JSONObject h, int fps, int frames, int i, byte[] data) throws IOException {
+        if (i==1) out.write(java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putInt(0x46494b44).putShort((short)0).putShort((short)32).putInt(0x30385056)
+            .putShort((short)h.getInt("width")).putShort((short)h.getInt("height"))
+            .putInt(fps).putInt(1).putInt(frames).putInt(0).array());
+        out.write(java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putInt(data.length).putLong(i-1).array());
+        out.write(data);
+    }
+
+    static void checkCompact(Link stream, String route, int seq, int window, int originalWidth, long fullBytes) throws Exception {
+        long bytes=0;
+        int count=0, start=seq;
+        try (var out=Files.newOutputStream(dir.resolve(route+"-pip.ivf"))) {
+            while(count<60) {
+                var packet=stream.videoPacket(++seq);
+                var h=packet.header();
+                if (h.getInt("width")==512) {
+                    var data=packet.bytes();
+                    check(data!=null && h.getInt("height")==288 && h.getInt("fps")==60,"bad PiP picture");
+                    if (count==0) check((data[0]&1)==0,"PiP needs a keyframe");
+                    bytes+=data.length;
+                    writePicture(out,h,60,60,++count,data);
+                } else check(count==0 && seq<=start+window+1,"missed PiP resize");
+                stream.videoAck(seq,count<60);
+            }
+        }
+        start=seq;
+        for(;;) {
+            var packet=stream.videoPacket(++seq);
+            stream.videoAck(seq,false);
+            if(packet.header().getInt("width")==originalWidth) {
+                check(packet.bytes()!=null && (packet.bytes()[0]&1)==0,"full size needs a keyframe");
+                break;
+            }
+            check(seq<=start+window+1,"did not restore full size");
+        }
+        check(bytes<fullBytes,"PiP did not reduce payload");
+        System.out.printf("PASS %s PiP %d → 512 → %d on one stream, 60-frame payload %d → %d bytes%n",
+            route,originalWidth,originalWidth,fullBytes,bytes);
+    }
+
     static void checkVideo(Control c, String route, int fps, int frames, int ackDelayMs) throws Exception {
         if(!"1".equals(System.getenv("LEX_TEST_VIDEO")))return;
         check(c.profile.getBoolean("videoV1"),"missing video capability");
@@ -222,7 +318,7 @@ public class NetworkChecks {
         var pending=new ArrayList<Future<?>>();
         try(Link stream=c.lane("screen");var out=Files.newOutputStream(dir.resolve(route+".ivf"))) {
             stream.startVideo(1,fps,window);
-            long start=0, previous=0, bytes=0;
+            long start=0, previous=0, bytes=0, fullBytes=0;
             long[] gaps=new long[frames-1];
             int keyframes=0;
             for(int i=1;i<=frames;i++) {
@@ -239,20 +335,15 @@ public class NetworkChecks {
                     check(keyframes==1,"missing keyframe");
                     check(h.getInt("fps")==fps,"wrong frame rate");
                     check(h.getInt("width")==((c.port!=local && fps>30)?640:960),"wrong capture preset");
-                    out.write(java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                        .putInt(0x46494b44).putShort((short)0).putShort((short)32).putInt(0x30385056)
-                        .putShort((short)h.getInt("width")).putShort((short)h.getInt("height"))
-                        .putInt(fps).putInt(1).putInt(frames).putInt(0).array());
                 }
-                if(ackDelayMs==0) stream.videoAck(i);
+                if(ackDelayMs==0) stream.videoAck(i,false);
                 else {
                     final int sequence=i;
-                    pending.add(delayed.schedule(()->{ stream.videoAck(sequence); return null; },ackDelayMs,TimeUnit.MILLISECONDS));
+                    pending.add(delayed.schedule(()->{ stream.videoAck(sequence,false); return null; },ackDelayMs,TimeUnit.MILLISECONDS));
                 }
                 bytes+=data.length;
-                out.write(java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                    .putInt(data.length).putLong(i-1).array());
-                out.write(data);
+                if (i <= 60) fullBytes += data.length;
+                writePicture(out,h,fps,frames,i,data);
                 // Exercise the independent input channel and keep the session alive on long runs.
                 if(i%fps==15) check(c.send(msg("move","x",1,"y",1)).getString("op").equals("ok"),"input during video");
                 if(i%600==0) System.out.printf("%s VP8 %d/%d frames%n",route,i,frames);
@@ -270,7 +361,7 @@ public class NetworkChecks {
             int seq=frames;
             for(;;) {
                 var pkt=stream.videoPacket(++seq);
-                stream.videoAck(seq);
+                stream.videoAck(seq,false);
                 if(pkt.header().optBoolean("same") && pkt.bytes()==null)break;
                 check(seq<=frames+window+2,"unchanged video still carries payload");
             }
@@ -278,15 +369,16 @@ public class NetworkChecks {
             int pausedAt=seq;
             for(;;) {
                 var pkt=stream.videoPacket(++seq);
-                stream.videoAck(seq);
+                stream.videoAck(seq,false);
                 if(pkt.header().getString("op").equals("paused"))break;
                 check(seq<=pausedAt+window,"video queue exceeded window");
             }
             owner("pauseScreen","paused",false);
             var next=stream.videoPacket(++seq);
             check(next.bytes()!=null && (next.bytes()[0]&1)==0,"resume without fresh video keyframe");
-            stream.videoAck(seq);
+            stream.videoAck(seq,false);
             owner("freeze","enabled",false);
+            if(fps==60) checkCompact(stream,route,seq,window,next.header().getInt("width"),fullBytes);
             System.out.println("PASS video idle suppression, bounded backlog, pause and new keyframe over "+route);
         } finally { delayed.shutdownNow(); }
     }
@@ -379,6 +471,7 @@ public class NetworkChecks {
             rejected(()->restricted.send(msg("point","monitor",0,"x",5000,"y",5000)));
         }
         inactive(); owner("grant","permissions",1,"internet",false);
+        checkCompanion();
         checkRecovery();
         Path source=dir.resolve("source.bin"); source(source); String sha=digest(source);
         Files.writeString(dir.resolve("shared/offer.txt"),"from PC");
@@ -472,6 +565,7 @@ public class NetworkChecks {
         Files.move(dir.resolve("received/large.bin"),dir.resolve("shared/large.bin"));
         try(Control c=new Control(direct,null)){
             check(c.profile.getString("route").equals("Direct"),"direct route label");
+            rejectRemoteRing(c);
             c.send(msg("key","key","Shift","down",true)); c.timer.shutdownNow();
             Thread.sleep(10400); inactive(); check(!owner("stats").getBoolean("heldKey"),"idle watchdog");
         }
@@ -490,6 +584,11 @@ public class NetworkChecks {
         System.out.println("PASS authorized direct connection recovered over relay");
         try(Control c=new Control(relay,ticket)){
             check(c.profile.getString("route").equals("Relayed"),"forced relay label");
+            rejectRemoteRing(c);
+            owner("grant","permissions",31,"internet",true);
+            try(Link media=c.lane("media")) {
+                check(media.request(msg("nowPlaying")).has("track"),"relay media");
+            }
             checkVideo(c,"relay",30,45,0);
             checkVideo(c,"relay-motion",60,Integer.getInteger("lex.motionFrames",240),80);
             try(Link abandoned=c.lane("files")) {
@@ -531,7 +630,7 @@ public class NetworkChecks {
                 if(video) {
                     viewer.startVideo(1,30,2);
                     check(viewer.videoPacket(1).bytes()!=null,"no video before revocation");
-                    viewer.videoAck(1);
+                    viewer.videoAck(1,false);
                 }
                 active.request(msg("get","id",id,"sha","","offset",0));
                 byte[] first=active.frame(Link.CHUNK);

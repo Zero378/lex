@@ -1,6 +1,7 @@
 package dev.lex.remote
 
 import android.app.Activity
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.view.Surface
@@ -24,11 +25,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.ViewCompat
@@ -42,7 +46,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 @Composable
-fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boolean) -> Unit,
+                 floating: Boolean, floatScreen: ((Rect) -> Unit)?, modifier: Modifier = Modifier) {
     val frame by m.image.collectAsState()
     var monitor by rememberSaveable { mutableIntStateOf(0) }
     val live by m.live.collectAsState()
@@ -74,9 +79,10 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
         val saved = profile?.let { m.prefs.getString("$it.input", null) }
         mutableStateOf(ScreenInput.entries.find { it.name == saved } ?: ScreenInput.Direct)
     }
-    val mode = if (canControl && !paused) input else ScreenInput.ViewOnly
+    val mode = if (canControl && !paused && !floating) input else ScreenInput.ViewOnly
     var showInput by remember { mutableStateOf(false) }
     var typing by remember { mutableStateOf(false) }
+    var playback by remember(fullScreen, canControl, paused) { mutableStateOf(false) }
     var showStats by rememberSaveable { mutableStateOf(false) }
     var fill by rememberSaveable(profile) {
         mutableStateOf(profile != null && m.prefs.getBoolean("$profile.fill", false))
@@ -87,12 +93,14 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
     }
     var showMenu by remember { mutableStateOf(false) }
     var controlsVisible by remember(fullScreen) { mutableStateOf(true) }
+    var keepControls by rememberSaveable { mutableStateOf(m.prefs.getBoolean("keepControls", false)) }
     var resetZoom by remember { mutableIntStateOf(0) }
     var attempt by remember { mutableIntStateOf(0) }
     var problem by remember { mutableStateOf("") }
     var fallback by remember(quality, monitor, attempt) { mutableStateOf(false) }
     val video = quality.video && videoAvailable && !fallback
     val fps = if (quality == Quality.Video30) minOf(30, rate) else rate
+    val compact by rememberUpdatedState(floating)
     val options by rememberUpdatedState(ScreenOptions(monitor, if (quality.video) Quality.Auto else quality))
     val rendered = remember { AtomicInteger() }
     var outputTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
@@ -120,9 +128,9 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
     BackHandler(enabled = fullScreen) { onFullScreenChange(false) }
     FullScreenWindow(fullScreen)
     val accessibility = LocalAccessibilityManager.current
-    val popup = showMenu || showInput || typing
-    LaunchedEffect(fullScreen, controlsVisible, popup, accessibility) {
-        if (fullScreen && controlsVisible && !popup) {
+    val popup = showMenu || showInput || typing || playback
+    LaunchedEffect(fullScreen, controlsVisible, keepControls, popup, accessibility) {
+        if (fullScreen && controlsVisible && !popup && !keepControls) {
             delay(accessibility?.calculateRecommendedTimeoutMillis(5000, containsText = true, containsControls = true) ?: 5000)
             controlsVisible = false
         }
@@ -143,7 +151,7 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
             var retries = 0
             while (true) {
                 try {
-                    if (video) m.watchVideo(checkNotNull(output), rendered, monitor, fps)
+                    if (video) m.watchVideo(checkNotNull(output), rendered, monitor, fps) { compact }
                     else m.watch { options }
                     break
                 } catch (e: CancellationException) {
@@ -160,13 +168,17 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
         }
     }
 
-    Box(modifier.clipToBounds().background(Color.Black)) {
+    val viewer = remember { Rect() }
+    Box(modifier.clipToBounds().background(Color.Black).onGloballyPositioned {
+        val bounds = it.boundsInWindow()
+        viewer.set(bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt())
+    }) {
         if (texture != null) AndroidView(factory = { texture }, modifier = Modifier.fillMaxSize())
         AndroidView(
             factory = { MonitorView(it, m) },
             update = { view ->
                 view.video = if (video) texture else null
-                view.display(if (paused || (frame?.image == null && !video)) null else frame, fill, resetZoom, if (typing) ScreenInput.ViewOnly else mode)
+                view.display(if (paused || (frame?.image == null && !video)) null else frame, fill && !floating, if (floating) -1 else resetZoom, if (typing || playback) ScreenInput.ViewOnly else mode)
                 view.onTwoFingerTap = if (fullScreen) ({ controlsVisible = !controlsVisible }) else null
             },
             modifier = Modifier.fillMaxSize()
@@ -188,8 +200,18 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
             CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp))
         }
 
+        if (floating) return@Box
         if (showStats && !paused) frame?.let {
             StreamInfo(m, it, Modifier.align(Alignment.BottomStart).displayCutoutPadding())
+        }
+        if (playback) {
+            BackHandler { playback = false }
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .24f))
+                .clickable(onClickLabel = "Close playback controls") { playback = false })
+            Box(Modifier.align(Alignment.BottomCenter).displayCutoutPadding().padding(12.dp)
+                .verticalScroll(rememberScrollState())) {
+                live?.let { NowPlaying(m, it, overlay = true) }
+            }
         }
         if (typing && mode != ScreenInput.ViewOnly) QuickKeyboard(m) { typing = false }
         LaunchedEffect(mode) {
@@ -199,7 +221,7 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
             }
         }
         // Keep the title bar and window buttons reachable without sending a PC click to reveal controls.
-        if (!controlsVisible || typing) return@Box
+        if (!controlsVisible || typing || playback) return@Box
         Row(
             modifier = Modifier.align(if (fullScreen) Alignment.TopCenter else Alignment.TopEnd)
                 .then(if (fullScreen) Modifier.displayCutoutPadding() else Modifier)
@@ -208,7 +230,17 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
         ) {
             Box {
                 TextButton(onClick = { showMenu = true }) { Text("Display") }
-                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }, modifier = Modifier.widthIn(min = 216.dp)) {
+                    if (floatScreen != null) DropdownMenuItem(enabled = frame != null && !paused,
+                        text = { Text("Picture in picture") }, trailingIcon = { Icon(painterResource(R.drawable.ic_pip), null) },
+                        onClick = { showMenu = false; floatScreen(viewer) })
+                    if (fullScreen) DropdownMenuItem(text = { Text("Keep controls visible") },
+                        trailingIcon = { Checkbox(checked = keepControls, onCheckedChange = null) },
+                        onClick = {
+                            keepControls = !keepControls
+                            m.prefs.edit().putBoolean("keepControls", keepControls).apply()
+                            showMenu = false
+                        })
                     DropdownMenuItem(text = { Text("Fit entire screen") },
                         trailingIcon = { RadioButton(selected = !fill, onClick = null) },
                         onClick = { fill = false; resetZoom++; showMenu = false })
@@ -256,11 +288,14 @@ fun ScreenViewer(m: RemoteModel, fullScreen: Boolean, onFullScreenChange: (Boole
                         onClick = { showInput = false; typing = true })
                 }
             }
+            if (fullScreen && canControl && !paused) IconButton(onClick = { playback = true }) {
+                Icon(painterResource(R.drawable.ic_playback), "Playback controls", tint = MaterialTheme.colorScheme.primary)
+            }
             TextButton(onClick = { onFullScreenChange(!fullScreen) }) {
                 Text(if (fullScreen) "Exit full screen" else "Full screen")
             }
         }
-        if (fullScreen || mode == ScreenInput.Precision || fallback) {
+        if (fullScreen && !keepControls || mode == ScreenInput.Precision || fallback) {
             val hint = when {
                 fallback -> "Video unavailable · Using Auto"
                 mode == ScreenInput.Precision -> "Drag to aim · Tap to click" + if (advanced) " · Hold to right-click" else ""

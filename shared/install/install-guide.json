@@ -8,7 +8,7 @@
     },
     {
       "heading": "Windows PC",
-      "instructions": "On an x64 Windows PC, save Lex.Windows.exe in a permanent folder and double-click it. To update an existing copy, close Lex before replacing the file.",
+      "instructions": "On x64 Windows 10 (version 1809 or later) or Windows 11, save Lex.Windows.exe in a permanent folder and double-click it. Before updating, close Lex or select Exit Lex from its tray icon.",
       "label": "Download Windows companion",
       "url": "https://github.com/Zero378/lex/raw/refs/heads/main/out/windows/Lex.Windows.exe"
     }

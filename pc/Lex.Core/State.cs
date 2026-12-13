@@ -3,9 +3,17 @@ using System.Text.Json.Nodes;
 namespace Lex.Core;
 
 [Flags]
-public enum Access { None = 0, Input = 1, Files = 2, Clipboard = 4, Screen = 8 }
+public enum Access { None = 0, Input = 1, Files = 2, Clipboard = 4, Screen = 8, Media = 16 }
 public enum Route { Local, Direct, Relayed }
 public record Peer(string Key, string Name, Access Access, bool Internet);
+public record PhoneStatus(string Session, int? Battery, bool Charging, bool CanRing, bool Ringing);
+public record Playback(string Id, string Title, string Artist, long PositionMs, long DurationMs, bool Playing, bool CanSeek);
+
+public interface IMediaDesktop
+{
+    Task<Playback?> NowPlaying(CancellationToken ct);
+    Task<bool> Seek(string trackId, long positionMs, CancellationToken ct);
+}
 public record Offer(string Key, string Path)
 {
     public string Delivery { get; init; } = Wire.Token();

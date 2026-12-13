@@ -5,6 +5,14 @@ import org.junit.Test
 
 class MonitorViewportTest {
     private val tolerance = .0001f
+    @Test fun pointerAccelerationIsBoundedAndIndependentOfEventFrequency() {
+        assertEquals(.8f, pointerScale(1f, 16), tolerance)
+        assertEquals(pointerScale(4f, 8), pointerScale(8f, 16), tolerance)
+        assertTrue(pointerScale(8f, 16) < pointerScale(12f, 16))
+        assertEquals(2f, pointerScale(100f, 16), tolerance)
+        assertEquals(1f, pointerScale(8f, 0), tolerance)
+    }
+
     private fun assertPoint(v: MonitorViewport, x: Float, y: Float, monitorX: Float, monitorY: Float) {
         val point = checkNotNull(v.monitorPoint(x, y))
         assertEquals(monitorX, point.x, tolerance)

@@ -59,6 +59,7 @@ public sealed partial class Host
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = lifetime.Token;
         int sent = 0;
+        bool requestedCompact = false;
         async Task Acks()
         {
             try
@@ -68,6 +69,7 @@ public sealed partial class Host
                     var m = await stream.Read(token);
                     if (m.Str("op") != "videoAck" || m.Int("seq") != expected || expected > Volatile.Read(ref sent))
                         throw new InvalidDataException("Invalid video acknowledgement");
+                    Volatile.Write(ref requestedCompact, m.Flag("compact"));
                     credits.Release();
                 }
             }
@@ -86,6 +88,8 @@ public sealed partial class Host
             double due = 0;
             long lastSent = -500;
             int repeats = 0;
+            bool compact = false;
+            double nextResize = 0;
             ScreenPointer? lastPointer = null;
             while (!token.IsCancellationRequested)
             {
@@ -99,8 +103,20 @@ public sealed partial class Host
                 ReadOnlyMemory<byte> frame = default;
                 if (!ScreenPaused)
                 {
-                    capture ??= video.StartVideo(monitor, edge);
-                    encoder ??= new VideoEncoder(capture.Width, capture.Height, fps, kbps);
+                    // The smaller PiP picture starts on a new keyframe, without a new TLS handshake.
+                    var requested = Volatile.Read(ref requestedCompact);
+                    if (now >= nextResize && requested != compact)
+                    {
+                        compact = requested;
+                        nextResize = now + 750;
+                        encoder?.Dispose();
+                        encoder = null;
+                        capture?.Dispose();
+                        capture = null;
+                    }
+                    capture ??= video.StartVideo(monitor, compact ? 512 : edge);
+                    int rate = compact ? (local ? 1200 : 800) : kbps;
+                    encoder ??= new VideoEncoder(capture.Width, capture.Height, fps, rate);
                     pointer = capture.Read(encoder.Pixels);
                     frame = encoder.Encode();
                 }

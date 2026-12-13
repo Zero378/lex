@@ -12,6 +12,7 @@ internal sealed partial class MainForm : Form
     private readonly CancellationTokenSource life = new();
     private CancellationTokenSource relayLife;
     private Form? pairing;
+    private NotifyIcon? tray;
     private string? displayedRecipientKey;
 
     public MainForm(X509Certificate2 certificate, Store store)
@@ -20,6 +21,9 @@ internal sealed partial class MainForm : Form
         host = new Host(certificate, store, new WindowsDesktop(this));
         relayLife = CancellationTokenSource.CreateLinkedTokenSource(life.Token);
         BuildWindow();
+        host.PhoneChanged += () => {
+            if (IsHandleCreated && !IsDisposed) BeginInvoke(RefreshPhone);
+        };
         AllowDrop = true;
         string? dropTarget = null;
         DragEnter += (_, e) => {
@@ -35,6 +39,42 @@ internal sealed partial class MainForm : Form
             StartRelay();
         };
         FormClosing += (_, _) => { host.Disconnect(); life.Cancel(); };
+        FormClosed += (_, _) => { tray?.ContextMenuStrip?.Dispose(); tray?.Dispose(); };
+    }
+
+    // Only an explicit owner action leaves Lex running in the notification area. Close still exits.
+    private void MoveToTray()
+    {
+        if (pairing != null) { pairing.Activate(); return; }
+        if (tray == null)
+        {
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("Open Lex", null, (_, _) => RestoreWindow());
+            var privacy = menu.Items.Add("Pause screen sharing", null, (_, _) => pauseScreen.Checked = !pauseScreen.Checked);
+            var end = menu.Items.Add("Disconnect session", null, (_, _) => host.Disconnect());
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Exit Lex", null, (_, _) => Close());
+            menu.Opening += (_, _) => {
+                privacy.Text = host.ScreenPaused ? "Resume screen sharing" : "Pause screen sharing";
+                end.Enabled = host.ActiveKey != null || host.Recoverable;
+                end.Text = host.Recoverable ? "Stop reconnecting" : "Disconnect session";
+            };
+            tray = new NotifyIcon { Icon = Icon, ContextMenuStrip = menu };
+            tray.DoubleClick += (_, _) => RestoreWindow();
+            tray.BalloonTipClicked += (_, _) => RestoreWindow();
+        }
+        RefreshPhone();
+        tray.Visible = true;
+        Hide();
+    }
+
+    internal void RestoreWindow()
+    {
+        if (IsDisposed) return;
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        if (tray != null) tray.Visible = false;
     }
 
     private async void Launch(Func<Task> run, string label)
@@ -99,6 +139,23 @@ internal sealed partial class MainForm : Form
         return result.Task;
     }
 
+    private void RefreshPhone()
+    {
+        var status = host.Phone;
+        string power = status?.Battery is int battery
+            ? $"   ·   Battery {battery}%" + (status.Charging ? " (charging)" : "") : "";
+        connection.Text = status != null ? "Connected   ·   " + host.Connection + power
+            : host.Recoverable ? "Connection lost   ·   Waiting for the phone" : "No active session";
+        if (tray != null)
+        {
+            var summary = "Lex · " + connection.Text;
+            tray.Text = summary.Length > 127 ? summary[..127] : summary;
+        }
+        ringPhone.Tag = status;
+        ringPhone.Visible = status?.CanRing == true;
+        ringPhone.Text = status?.Ringing == true ? "Stop ringing" : "Ring phone";
+        ringHint.Visible = status is { CanRing: false };
+    }
     private void RefreshPeers()
     {
         var selected = (phones.SelectedItem as Peer)?.Key ?? host.ActiveKey;
@@ -108,10 +165,9 @@ internal sealed partial class MainForm : Form
             phones.Items.Clear(); phones.Items.AddRange(peers.Cast<object>().ToArray());
             phones.SelectedItem = peers.FirstOrDefault(p => p.Key == selected) ?? peers.FirstOrDefault();
         }
+        RefreshPhone();
         var active = host.ActiveKey != null;
         bool waiting = host.Recoverable;
-        connection.Text = active ? "Connected   ·   " + host.Connection
-            : waiting ? "Connection lost   ·   Waiting for the phone" : "No active session";
         connection.BackColor = active ? Color.FromArgb(214, 244, 225) : Color.FromArgb(229, 236, 231);
         connection.ForeColor = active ? Pine : Muted;
         disconnect.Visible = active || waiting;
@@ -222,7 +278,13 @@ internal sealed partial class MainForm : Form
     public void Report(string value)
     {
         if (IsDisposed || !IsHandleCreated) return;
-        BeginInvoke(() => { notice.Text = value; RefreshPeers(); if (value.StartsWith("Paired ")) pairing?.Close(); });
+        BeginInvoke(() => {
+            notice.Text = value;
+            RefreshPeers();
+            if (value.StartsWith("Paired ")) pairing?.Close();
+            if (tray?.Visible == true && value.StartsWith("Connected to "))
+                tray.ShowBalloonTip(4000, "Lex · Phone connected", host.Connection, ToolTipIcon.Info);
+        });
     }
     private static string Bytes(long bytes) => bytes >= 1024 * 1024
         ? $"{bytes / 1048576d:N1} MiB" : bytes >= 1024 ? $"{bytes / 1024d:N1} KiB" : $"{bytes} B";

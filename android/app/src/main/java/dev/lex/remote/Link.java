@@ -195,7 +195,11 @@ public final class Link implements Closeable {
             throw new IOException("Invalid video format");
         return new VideoPacket(h, h.optBoolean("same") ? null : frame(2 * 1024 * 1024));
     }
-    public void videoAck(int sequence) throws Exception { send(msg("videoAck", "seq", sequence)); }
+    public void videoAck(int sequence, boolean compact) throws Exception {
+        var ack = msg("videoAck", "seq", sequence);
+        if (compact) ack.put("compact", true);
+        send(ack);
+    }
 
     // Only advertise a reusable picture while this channel still owns the matching decoded image.
     public Picture picture(int monitor, boolean low, int edge, boolean reuse) throws Exception {

@@ -82,7 +82,8 @@ def main():
                  "-cp",os.pathsep.join([".",libraries]),"NetworkChecks",tmp,str(port),str(args.mib),str(fixture),
                  "benchmark" if args.benchmark_upload else "checks"], env=env, timeout=600)
             if args.video_lib and not args.benchmark_upload:
-                for name, count in [("local", motion or 120), ("relay", 45), ("relay-motion", motion or 240)]:
+                for name, count in [("local", motion or 120), ("relay", 45), ("relay-motion", motion or 240),
+                                    ("local-pip", 60), ("relay-motion-pip", 60)]:
                     result = run(["ffmpeg", "-v", "error", "-xerror", "-i", name+".ivf", "-f", "framemd5", "-"],
                                  stdout=sp.PIPE, text=True, timeout=120 if motion else 30)
                     frames = [line.split(",")[-1] for line in result.stdout.splitlines() if not line.startswith("#")]

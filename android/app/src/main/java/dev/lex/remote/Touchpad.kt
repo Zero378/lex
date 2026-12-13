@@ -39,6 +39,7 @@ import androidx.compose.ui.viewinterop.AndroidView
     }
     if (settings) {
         val reverse by m.reverseScroll.collectAsState()
+        val acceleration by m.acceleration.collectAsState()
         val feedback by m.tapFeedback.collectAsState()
         val gain by m.sensitivity.collectAsState()
         var adjusting by remember { mutableFloatStateOf(gain) }
@@ -49,6 +50,9 @@ import androidx.compose.ui.viewinterop.AndroidView
                     Text("%.1f×".format(adjusting), color = MaterialTheme.colorScheme.primary)
                 }
                 Slider(value = adjusting, onValueChange = { adjusting = it }, onValueChangeFinished = { m.gain(adjusting) }, valueRange = .4f..4f)
+                PadSwitch("Pointer acceleration", acceleration, m::setAcceleration)
+                if (acceleration) Text("Slide slowly for precision or swipe quickly to move farther.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 PadSwitch("Reverse scrolling", reverse, m::setReverseScroll)
                 PadSwitch("Tap feedback", feedback, m::setTapFeedback)
                 HorizontalDivider(Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)

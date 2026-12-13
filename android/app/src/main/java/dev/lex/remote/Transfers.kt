@@ -51,7 +51,7 @@ internal fun planRetrieval(pin: String, selected: Set<String>, shared: List<List
 }
 
 class Transfers(private val app: Context, private val scope: CoroutineScope, private val routes: Routes,
-                private val session: () -> Session?, private val notice: (String) -> Unit) {
+                private val session: () -> Session?, private val saved: (String) -> Boolean, private val notice: (String) -> Unit) {
     private val prefs = app.getSharedPreferences("lex.files", 0)
     private val root = File(app.filesDir, "transfers").apply { mkdirs() }
     private val queued = Channel<Unit>(Channel.CONFLATED)
@@ -119,7 +119,11 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
                     synchronized(this@Transfers) {
                         if (jobs.value.any { it.id == id }) {
                             edit(id) { it.copy(sha = digest, size = partial(id).length(), bytes = 0,
-                                state = if (peer.isEmpty()) "Choose PC" else "Queued") }
+                                state = when {
+                                    peer.isEmpty() -> "Choose PC"
+                                    saved(peer) -> "Queued"
+                                    else -> "Canceled" // The PC was forgotten while staging this file.
+                                }) }
                             drain()
                         } else partial(id).delete()
                     }
@@ -266,6 +270,11 @@ class Transfers(private val app: Context, private val scope: CoroutineScope, pri
                 replace = overwrite, dest = it.dest.ifBlank { folder.value })
         }
         drain()
+    }
+    @Synchronized internal fun cancelPending(pin: String) {
+        save(jobs.value.map {
+            if (it.pin == pin && it.state in listOf("Running", "Paused", "Queued")) it.copy(state = "Canceled") else it
+        })
     }
     @Synchronized fun cancel(id: String) {
         if (jobs.value.any { it.id == id && it.state == "Preparing" }) {

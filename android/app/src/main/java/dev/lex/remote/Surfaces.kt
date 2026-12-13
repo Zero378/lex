@@ -5,12 +5,20 @@ import android.graphics.*
 import android.view.*
 import kotlin.math.*
 
+// Speed in dp/ms keeps the curve independent of pixel density and event frequency.
+internal fun pointerScale(distanceDp: Float, elapsedMs: Long): Float {
+    if (elapsedMs <= 0) return 1f
+    val t = ((distanceDp / elapsedMs - .15f) / .8f).coerceIn(0f, 1f)
+    return .8f + 1.2f * t * t * (3f - 2f * t)
+}
+
 class PadView(context: Context, private val model: RemoteModel) : View(context) {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val density = resources.displayMetrics.density
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private var startX = 0f; private var startY = 0f
     private var lastX = 0f; private var lastY = 0f
+    private var lastMove = 0L
     private var fractionX = 0f; private var fractionY = 0f
     private var centerY = 0f; private var wheel = 0f
     private var moved = false; private var multi = false; private var drag = false
@@ -68,6 +76,7 @@ class PadView(context: Context, private val model: RemoteModel) : View(context) 
                 parent.requestDisallowInterceptTouchEvent(true)
                 focusX = e.x; focusY = e.y; invalidate()
                 startX = e.x; lastX = e.x; startY = e.y; lastY = e.y
+                lastMove = e.eventTime
                 moved = false; multi = false; twoMoved = false; pressed = true
                 postDelayed(hold, ViewConfiguration.getLongPressTimeout().toLong())
             }
@@ -92,8 +101,12 @@ class PadView(context: Context, private val model: RemoteModel) : View(context) 
                     focusX = e.x; focusY = e.y; postInvalidateOnAnimation()
                     if (!moved && hypot(e.x-startX, e.y-startY) > slop) { moved = true; removeCallbacks(hold) }
                     if (moved || drag) {
-                        val gain = model.sensitivity.value / density
-                        fractionX += (e.x-lastX)*gain; fractionY += (e.y-lastY)*gain
+                        val dx = e.x - lastX
+                        val dy = e.y - lastY
+                        var gain = model.sensitivity.value / density
+                        if (model.acceleration.value) gain *= pointerScale(hypot(dx, dy) / density, e.eventTime - lastMove)
+                        lastMove = e.eventTime
+                        fractionX += dx * gain; fractionY += dy * gain
                         val x = fractionX.toInt(); val y = fractionY.toInt()
                         if (x != 0 || y != 0) model.command("move", "x", x, "y", y)
                         fractionX -= x; fractionY -= y; lastX = e.x; lastY = e.y

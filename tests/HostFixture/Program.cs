@@ -49,6 +49,8 @@ while (Console.ReadLine() is { } line)
             }
             catch (InvalidOperationException ex) { Reply(new { offered = 0, reason = ex.Message }); }
             continue;
+        case "ring": Reply(new { accepted = host.RingPhone(m.Str("session"), m.Flag("on")) }); continue;
+        case "track": desktop.Track = m.Str("id"); break;
         case "disconnect": host.Disconnect(); break;
         case "pauseScreen": host.ScreenPaused = m.Flag("paused"); break;
         case "freeze": desktop.Frozen = m.Flag("enabled"); break;
@@ -59,12 +61,12 @@ while (Console.ReadLine() is { } line)
         case "stats": break;
         default: throw new InvalidDataException("Invalid fixture operation");
     }
-    Reply(new { code = desktop.Code, peers = store.Snapshot.Peers.Length, active = host.ActiveKey != null,
+    Reply(new { code = desktop.Code, peers = store.Snapshot.Peers.Length, active = host.ActiveKey != null, phone = host.Phone,
         x = desktop.X, y = desktop.Y, heldKey = desktop.HeldKey, heldButton = desktop.HeldButton,
         button = desktop.Button, captures = desktop.Captures, text = desktop.Text, released = desktop.Released, clicks = desktop.Clicks });
 }
 
-sealed class FixtureDesktop : IDesktop, IVideoDesktop
+sealed class FixtureDesktop : IDesktop, IVideoDesktop, IMediaDesktop
 {
     public volatile TaskCompletionSource<bool>? Decision;
     public volatile string Code = "", Text = "", Clip = "";
@@ -102,6 +104,16 @@ sealed class FixtureDesktop : IDesktop, IVideoDesktop
             jpeg[7] = (byte)Revision;
         }
         return new(jpeg, new(2500 + Captures, 5000));
+    }
+    public string Track = "a";
+    private long position = 5000;
+    public Task<Playback?> NowPlaying(CancellationToken ct) => Task.FromResult<Playback?>(
+        Track == "" ? null : new(Track, "Étude 🎵", "Piano", position, 120000, true, true));
+    public Task<bool> Seek(string id, long ms, CancellationToken ct)
+    {
+        if (id != Track) return Task.FromResult(false);
+        position = ms;
+        return Task.FromResult(true);
     }
     public volatile bool Frozen;
     public IVideoSource StartVideo(int monitor, int edge) => new MovingDesktop(this, edge);

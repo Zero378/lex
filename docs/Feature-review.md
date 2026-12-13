@@ -2,6 +2,8 @@
 
 12 December 2026 · [Lex 0.4.0](https://github.com/Zero378/lex/tree/v0.4.0) · [Verification record](../TESTING.md)
 
+> **Update for 0.6.0** — [Per-PC start pages, battery status, local ringing and Now playing](../README.md#new-in-060) cover the first two recommendations and player controls from the third. Audio output selection remains open. Lex also adds pointer acceleration, picture in picture and a Windows tray menu.
+
 > **Update for 0.5.0** — [Smooth screen viewing, signed reconnection and paged PC search](../README.md#new-in-050) are now implemented. The comparison below describes 0.4.0.
 
 **Make the next action obvious for the computer in front of you.** At home this means finding the right PC after its address changes and getting straight to the touchpad. Away from home it means seeing which route is in use, why a feature is unavailable and whether a file is still waiting. A device name alone answers none of those questions.

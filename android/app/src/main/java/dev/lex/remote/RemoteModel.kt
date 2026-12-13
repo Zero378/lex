@@ -14,7 +14,8 @@ import java.security.cert.CertificateException
 import javax.net.ssl.SSLHandshakeException
 
 data class Live(val name: String, val route: String, val permissions: Int,
-                val screenV2: Boolean = false, val presenter: Boolean = false, val video: Boolean = false, val paged: Boolean = false)
+                val screenV2: Boolean = false, val presenter: Boolean = false, val video: Boolean = false, val paged: Boolean = false,
+                val pin: String = "", val media: Boolean = false, val phone: Boolean = false)
 data class Comparison(val pc: String, val code: String, val answer: CompletableDeferred<Boolean>)
 data class ScreenImage(val image: android.graphics.Bitmap?, val monitors: List<String>, val index: Int,
                        val pointer: Pair<Float, Float>? = null,
@@ -41,6 +42,10 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
     internal val routes = Routes(app)
     internal val prefs = app.getSharedPreferences("lex", 0)
     val pcs = MutableStateFlow(readPcs())
+    internal val page = MutableStateFlow(Page.Touchpad)
+    internal val options = MutableStateFlow(pcs.value.associate { it.pin to PcOptions.read(prefs, it.pin) })
+    internal val phone = PhoneSettings(app, viewModelScope)
+    @Volatile private var sharedFiles = false
     val searching = MutableStateFlow(false)
     val nearby = MutableStateFlow<List<Nearby>>(emptyList())
     val live = MutableStateFlow<Live?>(null)
@@ -55,11 +60,12 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
     internal val pingMs = MutableStateFlow<Long?>(null)
     internal val streamGeneration = java.util.concurrent.atomic.AtomicLong()
     val reverseScroll = MutableStateFlow(prefs.getBoolean("reverseScroll", false))
+    val acceleration = MutableStateFlow(prefs.getBoolean("acceleration", false))
     val tapFeedback = MutableStateFlow(prefs.getBoolean("tapFeedback", false))
     val sensitivity = MutableStateFlow(prefs.getFloat("gain", 1.35f))
     @Volatile var session: Session? = null
         private set
-    val files = Transfers(app, viewModelScope, routes, { session }, { status.value = it })
+    val files = Transfers(app, viewModelScope, routes, { session }, { pin -> pcs.value.any { it.pin == pin } }) { status.value = it }
     @Volatile private var ctrl: Link? = null
     @Volatile private var outbox: OutputQueue? = null
     private var connection: Job? = null
@@ -71,8 +77,36 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
     @Synchronized private fun remember(pc: Pc) {
         val old = pcs.value
         if (old.any { it == pc }) return
-        pcs.value = old.filterNot { it.pin == pc.pin } + pc
-        prefs.edit().putString("pcs", JSONArray(pcs.value.map { it.json() }).toString()).apply()
+        storePcs(old.filterNot { it.pin == pc.pin } + pc)
+    }
+    private fun storePcs(next: List<Pc>, forgotten: String? = null) {
+        val edit = prefs.edit()
+        if (forgotten != null) prefs.all.keys.filter {
+            it.endsWith(".$forgotten") || it.startsWith("display.$forgotten.")
+        }.forEach(edit::remove)
+        edit.putString("pcs", JSONArray(next.map { it.json() }).toString()).apply()
+        pcs.value = next
+    }
+    @Synchronized internal fun forget(pin: String) {
+        if (live.value != null || busy.value || connection?.isActive == true || pcs.value.none { it.pin == pin }) return
+        storePcs(pcs.value.filterNot { it.pin == pin }, pin)
+        options.value -= pin
+        files.cancelPending(pin)
+        status.value = ""
+    }
+    internal fun customize(pin: String, choice: PcOptions) {
+        if (pin.isBlank() || pcs.value.none { it.pin == pin }) return
+        choice.save(prefs, pin)
+        options.value += pin to choice
+        if (!choice.ring && session?.pc?.pin == pin) phone.ring(false)
+    }
+    internal fun showSharedFiles() {
+        sharedFiles = live.value == null
+        page.value = Page.Files
+    }
+    internal fun startPage(pin: String, permissions: Int) {
+        page.value = if (sharedFiles) Page.Files else (options.value[pin] ?: PcOptions()).entry(permissions)
+        sharedFiles = false
     }
     fun discover() {
         if (!searching.compareAndSet(false, true)) return
@@ -101,12 +135,16 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
     }
     fun found(n: Nearby) {
         val pc = pcs.value.find { it.pin == n.pin }
-        if (pc == null) manual(n.host, n.name)
+        if (pc == null) connect(Pc(n.pin, n.name, listOf(n.host)), "Pair")
         else connect(pc.prefer(n), "Local")
     }
     fun setReverseScroll(value: Boolean) {
         reverseScroll.value = value
         prefs.edit().putBoolean("reverseScroll", value).apply()
+    }
+    fun setAcceleration(value: Boolean) {
+        acceleration.value = value
+        prefs.edit().putBoolean("acceleration", value).apply()
     }
     fun setTapFeedback(value: Boolean) {
         tapFeedback.value = value
@@ -156,6 +194,7 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
                                     ensureActive()
                                     val s = Session(peer, target, key, profile.getString("session"),
                                         profile.optBoolean("listV2"), profile.optBoolean("videoV1"))
+                                    if (resume.isEmpty()) startPage(peer.pin, profile.getInt("permissions"))
                                     resume = if (profile.optBoolean("resumeV1")) s.id else ""
                                     attempts = 0
                                     try { control(s, link, profile) }
@@ -207,15 +246,22 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
         busy.value = false
         status.value = ""
         files.connected()
+        val reports = profile.optBoolean("phoneV1")
+        val local = s.target.route == "Local"
         var lastPing = SystemClock.elapsedRealtime()
         while (currentCoroutineContext().isActive) {
             val left = 1500 - (SystemClock.elapsedRealtime() - lastPing)
             if (left <= 0) {
+                val settings = options.value[s.pc.pin]
+                val ping = if (reports && settings != null) phone.ping(local, settings) else Link.msg("ping")
                 val sent = SystemClock.elapsedRealtime()
-                val reply = link.request(Link.msg("ping"))
+                val reply = link.request(ping)
                 lastPing = SystemClock.elapsedRealtime()
                 pingMs.value = lastPing - sent
                 update(s, reply)
+                currentCoroutineContext().ensureActive()
+                if (reports) phone.ring(local && ping.optBoolean("canRing") && reply.optBoolean("ring") &&
+                    options.value[s.pc.pin]?.ring == true)
                 continue
             }
             val cmd = queue.next()
@@ -227,6 +273,7 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearSession() {
+        phone.ring(false)
         comparison.value = null
         outbox = null
         session = null
@@ -243,7 +290,8 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
         val peer = s.pc.copy(name = p.getString("pc"), direct = p.optString("direct"), relay = p.optString("relay"), ticket = p.optString("ticket"))
         remember(peer)
         live.value = Live(peer.name, s.target.route, p.getInt("permissions"),
-            p.optBoolean("screenV2"), p.optBoolean("presenter"), s.video, s.paged)
+            p.optBoolean("screenV2"), p.optBoolean("presenter"), s.video, s.paged,
+            peer.pin, p.optBoolean("mediaV1"), p.optBoolean("phoneV1"))
         files.offers(s, p.optJSONArray("offers") ?: JSONArray())
     }
     fun command(op: String, vararg kv: Any) {
@@ -251,6 +299,7 @@ class RemoteModel(app: Application) : AndroidViewModel(app) {
         if (outbox?.add(Link.msg(op, *kv)) == false) { status.value = "Input queue full. Reconnect to the PC."; disconnect() }
     }
     fun disconnect() {
+        phone.ring(false)
         if (busy.value) status.value = ""
         connection?.cancel()
         comparison.value?.answer?.complete(false)

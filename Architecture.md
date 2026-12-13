@@ -10,13 +10,22 @@ The LAN discovery service replies to UDP probes on port 47830. Local control con
 
 ## Session and data ownership
 
-One active phone controls the desktop at a time. The control connection creates a random session identifier. File and screen connections independently prove the same phone identity and attach to that live session. The PC enforces permissions on requests. Ending the control session cancels its other connections and releases its held buttons and keys. A heartbeat bounds cleanup after a silent link failure.
+One active phone controls the desktop at a time. The control connection creates a random session identifier. File, screen and media connections independently prove the same phone identity and attach to that live session. The PC enforces permissions on requests. Ending the control session cancels its other connections and releases its held buttons and keys. A heartbeat bounds cleanup after a silent link failure.
 
 Windows protects the certificate and device settings with current-user DPAPI. Android keeps the signing key in Android Keystore. Granting input lets the phone operate the signed-in Windows desktop with the user's interactive privileges.
 
 File traffic and JPEG frames use separate connections from input. Downloads are limited to files offered by the owner. Uploads use a receiver-selected directory, validated leaf names and isolated partial files. Resume uses a byte offset and a content identity. Receivers validate full length and SHA-256 before exposing completed files. Android stages files locally, hashes each one as it is staged, and can upload one while preparing the next. It keeps queued jobs and partial downloads across reconnection. Each upload chunk carries its length and payload in a single write. Windows reuses the receive buffer and reads back completed file ranges in order while later data arrives. The digest covers the resumed prefix as well as newly written bytes.
 
 On Android, one monitor transform controls image rendering and tap coordinates in both fit and fill modes. The viewer ignores taps outside the image. Screen clicks require both screen and input permissions. Entering full screen keeps the stream open. Leaving the screen tab or stopping the activity closes it.
+
+## Personalization and playback in 0.6.0
+
+Android stores each nickname, start page and phone permission under the PC certificate fingerprint. A new session checks the start page against the PC grants. Pending shared documents take priority. Recovery preserves the active page. **Forget PC** removes that record, clears its display preferences and stops automatic transfer retries. The PC still controls its own trust list.
+
+- **Phone status** With `phoneV1`, Android can include battery percentage and charging state in a heartbeat. An independent switch allows `canRing` only during a local session with sound enabled and Do Not Disturb off. Both switches default off. Windows binds a ring request to the displayed live session. Android limits the sound to 15 seconds with at least 30 seconds between starts. Disconnect, revocation or disabling the option stops it.
+- **Player** The `mediaV1` capability enables a separate authenticated `media` connection. The Windows adapter reads the current system media session on demand. Android polls once per second while the player UI is visible. The optional `Media` grant (16) permits title, artist, duration and position. A seek also requires `Input` (1), an in-range position and a matching track. Windows checks the current player and timeline again before submitting the seek. No audio is transmitted.
+- **Picture in picture** Android enters only on request and disables pointer input in the floating viewer. VP8 acknowledgements can include `compact` to cap the long edge at 512 pixels and target 1,200 kbit/s locally or 800 kbit/s over the internet. On expansion the normal preset returns. The sender limits size changes to one per 750 ms and starts each with a keyframe. The decoder follows size changes on the same authenticated connection. Older companions ignore the hint. JPEG viewing retains its selected profile.
+- **Windows notification area** Only **Move to tray** hides the window. The icon offers screen pause, disconnect, restore and exit. Starting Lex again signals the existing window in the same Windows session. Closing the window still stops the host.
 
 ## Streaming, recovery and large folders in 0.5.0
 

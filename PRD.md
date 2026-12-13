@@ -12,5 +12,8 @@ Lex connects an Android phone to its owner’s interactive Windows desktop. Firs
 - **Smooth screen sharing** Stream motion at a display-aware target of up to 60 FPS, show the delivered frame rate, avoid resending still images and keep screen taps aligned in full screen. Retain low-data and high-detail choices.
 - **Brief interruptions** Recover a paired session on its permitted routes, release held input and reopen screen and transfer connections. Respect an explicit disconnect or revocation.
 - **Large folders** Search and sort the whole shared folder on Windows. Show one page at a time on Android, jump to a page and keep selections across pages.
+- **Personalize each PC** Choose a phone-only nickname and a permitted start page. Keep settings separate even for two PCs with the same name. Allow battery reporting and local ringing independently. Either device can stop a ring.
+- **Watch while multitasking** Float a view-only monitor on supported phones. Preserve screen privacy during pause, recovery and revocation. Let the PC owner move Lex to the notification area and pause or disconnect from there.
+- **Playback** With permission, show the active player, position and duration. Allow seeking only with input access and a compatible player. Keep standard media keys available independently.
 
 The PC companion runs in the signed-in desktop session. The PC must be awake. The owner controls which files and capabilities are available.

@@ -1,6 +1,12 @@
 package dev.lex.remote
 
+import android.app.PictureInPictureParams
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Rect
+import android.os.Build
+import android.util.Rational
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -37,13 +43,14 @@ import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     private val model: RemoteModel by viewModels()
-    private var openFiles by mutableIntStateOf(0)
+    private var floating by mutableStateOf(false)
     private val scan = registerForActivityResult(ScanContract()) { it.contents?.let(model::qr) }
     private val choose = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.files.import(it) }
     private val location = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(model.files::setFolder) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        floating = isInPictureInPictureMode
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         if (savedInstanceState == null) receive(intent)
@@ -55,6 +62,31 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    override fun onPictureInPictureModeChanged(inPicture: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPicture, newConfig)
+        floating = inPicture
+    }
+
+    private fun floatScreen(viewer: Rect) {
+        val image = model.image.value ?: return
+        if (model.screenPaused.value || image.width <= 0 || image.height <= 0) return
+        val aspect = Rational(image.width, image.height).coerceIn(Rational(100, 239), Rational(239, 100))
+        val ok = runCatching {
+            val params = PictureInPictureParams.Builder().setAspectRatio(aspect)
+            if (!viewer.isEmpty) {
+                val source = Rect(viewer)
+                // Start the animation at the desktop, excluding the black bars and Lex controls.
+                source.inset(((viewer.width() - viewer.height() * aspect.toFloat()) / 2).toInt().coerceAtLeast(0),
+                    ((viewer.height() - viewer.width() / aspect.toFloat()) / 2).toInt().coerceAtLeast(0))
+                params.setSourceRectHint(source)
+            }
+            // Going Home must never expose the desktop over other apps without an explicit request.
+            if (Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(false)
+            enterPictureInPictureMode(params.build())
+        }.getOrDefault(false)
+        if (!ok) Toast.makeText(this, "Allow picture-in-picture for Lex in Android settings.", Toast.LENGTH_LONG).show()
+    }
+
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receive(intent) }
     override fun onResume() {
         super.onResume()
@@ -74,7 +106,7 @@ class MainActivity : ComponentActivity() {
         else intent?.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let(list::addAll)
         model.sharedText.value = null
         if (list.isNotEmpty()) {
-            openFiles++
+            model.showSharedFiles()
             model.files.import(list.distinct())
         } else if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
@@ -92,21 +124,33 @@ class MainActivity : ComponentActivity() {
         val busy by model.busy.collectAsState()
         val status by model.status.collectAsState()
         val compare by model.comparison.collectAsState()
-        var page by rememberSaveable { mutableStateOf(Page.Touchpad) }
+        val page by model.page.collectAsState()
+        val tab = if (page == Page.Presentation) Page.Controls else page
         var fullScreen by rememberSaveable { mutableStateOf(false) }
         var showGuide by rememberSaveable { mutableStateOf(false) }
         val cm = remember { getSystemService(ClipboardManager::class.java) }
         LaunchedEffect(Unit) { for (s in model.clipboard) {
             cm.setPrimaryClip(ClipData.newPlainText("Lex", s)); model.status.value = "Copied PC text to phone"
         } }
-        LaunchedEffect(openFiles) { if (openFiles > 0) page = Page.Files }
         DisposableEffect(live != null) {
             if (live != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         }
         val current = live
         val viewing = page == Page.Screen && current != null && current.permissions and Page.Screen.permission != 0
-        val immersive = viewing && fullScreen
+        val supportsFloating = remember { packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
+        val immersive = viewing && (fullScreen || floating)
+        if (floating && !viewing) {
+            // Never replace the desktop with the device list, clipboard or a file picker in the floating window.
+            Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black), contentAlignment = Alignment.Center) {
+                when {
+                    busy -> Text("Reconnecting…")
+                    current == null -> LaunchedEffect(Unit) { finish() }
+                    else -> Text("Open Lex to continue")
+                }
+            }
+            return
+        }
         LaunchedEffect(viewing, busy) { if (!viewing && !busy) fullScreen = false }
         val messages = remember { SnackbarHostState() }
         LaunchedEffect(status, current != null, immersive) {
@@ -115,7 +159,7 @@ class MainActivity : ComponentActivity() {
         BoxWithConstraints(Modifier.fillMaxSize().then(if (immersive) Modifier else Modifier.safeDrawingPadding().imePadding())) {
             val rail = current != null && maxWidth >= 520.dp && maxWidth > maxHeight && !immersive
             Row(Modifier.fillMaxSize()) {
-                if (rail) ConsoleNavigation(model, page, true) { page = it }
+                if (rail) ConsoleNavigation(model, tab, true) { model.page.value = it }
                 Column(Modifier.fillMaxSize()) {
                     if (!immersive) {
                         ConsoleHeader(model, page, current) { showGuide = true }
@@ -144,7 +188,9 @@ class MainActivity : ComponentActivity() {
                             Page.Touchpad -> Pad(model)
                             Page.Keyboard -> KeyboardPanel(model)
                             Page.Files -> FilesPanel(model, { choose.launch(arrayOf("*/*")) }, { location.launch(null) }, Modifier.fillMaxSize())
-                            Page.Screen -> ScreenViewer(model, immersive, { fullScreen = it }, Modifier.fillMaxSize())
+                            Page.Screen -> ScreenViewer(model, fullScreen && !floating, { fullScreen = it },
+                                floating, if (supportsFloating) ::floatScreen else null, Modifier.fillMaxSize())
+                            Page.Presentation -> PresentationRemote(model, current.presenter) { model.page.value = Page.Controls }
                             Page.Controls -> Controls(model, current, showGuide = { showGuide = true }) {
                                 val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
                                 if (text != null && text.length <= 16000) model.command("clipSet", "text", text)
@@ -153,12 +199,20 @@ class MainActivity : ComponentActivity() {
                         }
                         if (!immersive && current != null) SnackbarHost(messages, Modifier.align(Alignment.BottomCenter))
                     }
-                    if (current != null && !immersive && !rail) ConsoleNavigation(model, page, false) { page = it }
+                    if (current != null && !immersive && !rail) ConsoleNavigation(model, tab, false) { model.page.value = it }
                 }
             }
         }
+        if (floating) return
         if (showGuide) InstallGuide(onClose = { showGuide = false })
-        if (current != null) ReviewShare(model, current)
+        if (current != null) {
+            ReviewShare(model, current)
+            val ringing by model.phone.ringing.collectAsState()
+            if (ringing) AlertDialog(onDismissRequest = { model.phone.ring(false) },
+                title = { Text("Ringing this phone") },
+                text = { Text("Requested by " + current.name + " on your local network.") },
+                confirmButton = { Button(onClick = { model.phone.ring(false) }) { Text("Stop ringing") } })
+        }
         compare?.let { c -> AlertDialog(onDismissRequest = { c.answer.complete(false) }, title = { Text("Pair with " + c.pc + "?") },
             text = { Column { Text("Check that both devices show this code."); Spacer(Modifier.height(12.dp)); Text(c.code, style = MaterialTheme.typography.headlineSmall) } },
             confirmButton = { TextButton(onClick = { c.answer.complete(true) }) { Text("Codes match") } },

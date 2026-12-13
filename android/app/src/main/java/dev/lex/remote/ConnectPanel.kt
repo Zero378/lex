@@ -2,6 +2,8 @@ package dev.lex.remote
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,10 +24,13 @@ import androidx.compose.ui.unit.dp
 
 @Composable internal fun ConnectPanel(m: RemoteModel, busy: Boolean, status: String, scan: () -> Unit) {
     val pcs by m.pcs.collectAsState()
+    val options by m.options.collectAsState()
     val nearby by m.nearby.collectAsState()
     val searching by m.searching.collectAsState()
     val sharedText by m.sharedText.collectAsState()
     val others = nearby.filterNot { n -> pcs.any { it.pin == n.pin } }
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    pcs.find { it.pin == editing }?.let { CustomizePc(m, it) { editing = null } }
     var manual by rememberSaveable { mutableStateOf(false) }
     var address by rememberSaveable { mutableStateOf("") }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -56,7 +61,7 @@ import androidx.compose.ui.unit.dp
             pcs.forEach { pc ->
                 val seen = nearby.firstOrNull { it.pin == pc.pin }
                 key(pc.pin) {
-                    SavedComputer(pc, seen, !busy) { mode ->
+                    SavedComputer(pc, options[pc.pin] ?: PcOptions(), seen, !busy, { editing = pc.pin }, { m.forget(pc.pin) }) { mode ->
                         m.connect(if (mode == "Local" || mode == "Pair") pc.prefer(seen) else pc, mode)
                     }
                 }
@@ -117,8 +122,18 @@ import androidx.compose.ui.unit.dp
     }
 }
 
-@Composable private fun SavedComputer(pc: Pc, seen: Nearby?, enabled: Boolean, connect: (String) -> Unit) {
+@Composable private fun SavedComputer(pc: Pc, options: PcOptions, seen: Nearby?, enabled: Boolean,
+                                      edit: () -> Unit, forget: () -> Unit, connect: (String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
+    var forgetting by rememberSaveable { mutableStateOf(false) }
+    val name = options.nickname.ifBlank { pc.name }
+    if (forgetting) AlertDialog(onDismissRequest = { forgetting = false },
+        title = { Text("Forget $name?") },
+        text = { Text("PC ID " + pc.pin.take(8).uppercase() + "\n\nThis clears the saved connection and settings on this phone and stops queued transfers. Your files stay in place. To revoke access, use Devices on Windows.") },
+        confirmButton = { TextButton(enabled = enabled, onClick = { forgetting = false; forget() }) {
+            Text("Forget", color = MaterialTheme.colorScheme.error)
+        } },
+        dismissButton = { TextButton(onClick = { forgetting = false }) { Text("Cancel") } })
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(22.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -127,7 +142,7 @@ import androidx.compose.ui.unit.dp
                         tint = MaterialTheme.colorScheme.primary)
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(pc.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(if (seen != null) "Nearby · " + seen.host else "Saved · " + pc.hosts.firstOrNull().orEmpty(),
                         style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         color = if (seen != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -135,9 +150,18 @@ import androidx.compose.ui.unit.dp
                 Box {
                     IconButton(onClick = { menu = true }, enabled = enabled) { Icon(painterResource(R.drawable.ic_more), "More connection options") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Customize PC") }, onClick = { menu = false; edit() })
                         if (pc.relay.isNotBlank()) DropdownMenuItem(text = { Text("Force relay") }, onClick = { menu = false; connect("Relay") })
                         DropdownMenuItem(text = { Text("Pair again") }, onClick = { menu = false; connect("Pair") })
+                        DropdownMenuItem(text = { Text("Forget PC", color = MaterialTheme.colorScheme.error) },
+                            onClick = { menu = false; forgetting = true })
                     }
+                }
+            }
+            if (options.start != Page.Touchpad) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(painterResource(options.start.icon), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text("Opens " + options.start.title, style = MaterialTheme.typography.labelLarge)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -157,5 +181,64 @@ import androidx.compose.ui.unit.dp
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable internal fun CustomizePc(m: RemoteModel, pc: Pc, close: () -> Unit) {
+    val saved = remember(pc.pin) { m.options.value[pc.pin] ?: PcOptions() }
+    var nickname by rememberSaveable(pc.pin) { mutableStateOf(saved.nickname) }
+    var start by rememberSaveable(pc.pin) { mutableStateOf(saved.start) }
+    var battery by rememberSaveable(pc.pin) { mutableStateOf(saved.battery) }
+    var ring by rememberSaveable(pc.pin) { mutableStateOf(saved.ring) }
+    val live by m.live.collectAsState()
+    val current = live?.takeIf { it.pin == pc.pin }
+    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp)) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Customize PC", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                Text(pc.name + "  ·  ID " + pc.pin.take(8).uppercase(), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium)
+                OutlinedTextField(nickname, { if (it.length <= 36) nickname = it }, singleLine = true,
+                    label = { Text("Nickname on this phone") }, placeholder = { Text(pc.name) },
+                    shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                Text("Start screen", style = MaterialTheme.typography.titleMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Page.entries.forEach { option ->
+                        FilterChip(selected = option == start, label = { Text(option.title) },
+                            enabled = current == null || (current.permissions and option.permission) == option.permission,
+                            onClick = { start = option })
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("Phone access", style = MaterialTheme.typography.titleMedium)
+                if (current != null && !current.phone) {
+                    Text("Update Lex on Windows to use these settings.", style = MaterialTheme.typography.bodyMedium)
+                }
+                PhoneOption("Share battery", "Show charge level and charging status while connected.", battery) { battery = it }
+                PhoneOption("Ring this phone", "Local only, up to 15 s. Respects silent mode and Do Not Disturb.", ring) { ring = it }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = close, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Cancel") }
+                Button(onClick = {
+                    m.customize(pc.pin, PcOptions(nickname.trim(), start, battery, ring))
+                    close()
+                }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Save") }
+            }
+        }
+    }
+}
+
+@Composable private fun PhoneOption(title: String, description: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = change).padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title)
+            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked, null)
     }
 }
