@@ -22,9 +22,13 @@ def main():
     parser.add_argument("--json-jar", type=Path, help="Use a cached org.json 20240303 JAR")
     parser.add_argument("--tls-jar", type=Path, help="Use a cached Conscrypt 2.10.0 JVM JAR")
     parser.add_argument("--video-lib", type=Path, help="Linux liblexvp8.so built with pc/native/build.sh linux")
+    parser.add_argument("--sustained-video", action="store_true",
+                        help="Measure frame pacing over 3,600 pictures on both 60 FPS routes")
     args = parser.parse_args()
     if args.mib < 4:
         parser.error("Use at least 4 MiB")
+    if args.sustained_video and (not args.video_lib or args.benchmark_upload):
+        parser.error("--sustained-video requires --video-lib and cannot run with --benchmark-upload")
     sp.run(["dotnet", "build", str(ROOT / "tests/HostFixture"), "-c", "Release", "-v:q"], check=True)
     fixture = ROOT / "tests/HostFixture/bin/Release/net10.0/HostFixture.dll"
     with tempfile.TemporaryDirectory(prefix="lex-check-") as tmp:
@@ -72,13 +76,15 @@ def main():
                     with socket.create_connection(("127.0.0.1",port), timeout=0.2): break
                 except OSError: time.sleep(.05)
             else: raise RuntimeError("Relay did not start")
-            run(["java","-Djavax.net.ssl.trustStore="+str(work/"trust.p12"),"-Djavax.net.ssl.trustStorePassword=fixturepass",
+            motion = 3600 if args.sustained_video else 0
+            options = [f"-Dlex.motionFrames={motion}"] if motion else []
+            run(["java", *options, "-Djavax.net.ssl.trustStore="+str(work/"trust.p12"),"-Djavax.net.ssl.trustStorePassword=fixturepass",
                  "-cp",os.pathsep.join([".",libraries]),"NetworkChecks",tmp,str(port),str(args.mib),str(fixture),
                  "benchmark" if args.benchmark_upload else "checks"], env=env, timeout=600)
             if args.video_lib and not args.benchmark_upload:
-                for name, count in [("local", 120), ("relay", 45), ("relay-motion", 240)]:
+                for name, count in [("local", motion or 120), ("relay", 45), ("relay-motion", motion or 240)]:
                     result = run(["ffmpeg", "-v", "error", "-xerror", "-i", name+".ivf", "-f", "framemd5", "-"],
-                                 stdout=sp.PIPE, text=True, timeout=30)
+                                 stdout=sp.PIPE, text=True, timeout=120 if motion else 30)
                     frames = [line.split(",")[-1] for line in result.stdout.splitlines() if not line.startswith("#")]
                     assert len(frames) == count and len(set(frames)) > count * 0.9, "Missing or frozen frames"
                     print(f"PASS {name} VP8 decoded {count} frames with {len(set(frames))} distinct pictures")

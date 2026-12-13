@@ -222,10 +222,15 @@ public class NetworkChecks {
         var pending=new ArrayList<Future<?>>();
         try(Link stream=c.lane("screen");var out=Files.newOutputStream(dir.resolve(route+".ivf"))) {
             stream.startVideo(1,fps,window);
-            long start=0,bytes=0;
+            long start=0, previous=0, bytes=0;
+            long[] gaps=new long[frames-1];
             int keyframes=0;
             for(int i=1;i<=frames;i++) {
                 var packet=stream.videoPacket(i);
+                long arrival=System.nanoTime();
+                if(i==1) start=arrival;
+                else gaps[i-2]=arrival-previous;
+                previous=arrival;
                 var h=packet.header();
                 var data=packet.bytes();
                 check(h.getInt("monitor")==1 && data != null,"missing moving picture");
@@ -234,7 +239,6 @@ public class NetworkChecks {
                     check(keyframes==1,"missing keyframe");
                     check(h.getInt("fps")==fps,"wrong frame rate");
                     check(h.getInt("width")==((c.port!=local && fps>30)?640:960),"wrong capture preset");
-                    start=System.nanoTime();
                     out.write(java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                         .putInt(0x46494b44).putShort((short)0).putShort((short)32).putInt(0x30385056)
                         .putShort((short)h.getInt("width")).putShort((short)h.getInt("height"))
@@ -249,12 +253,18 @@ public class NetworkChecks {
                 out.write(java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                     .putInt(data.length).putLong(i-1).array());
                 out.write(data);
-                if(i==15) check(c.send(msg("move","x",1,"y",1)).getString("op").equals("ok"),"input during video");
+                // Exercise the independent input channel and keep the session alive on long runs.
+                if(i%fps==15) check(c.send(msg("move","x",1,"y",1)).getString("op").equals("ok"),"input during video");
+                if(i%600==0) System.out.printf("%s VP8 %d/%d frames%n",route,i,frames);
             }
-            double elapsed=(System.nanoTime()-start)/1e9;
+            double elapsed=(previous-start)/1e9;
             check(frames<=fps*3 || keyframes>1,"missing periodic keyframe");
             owner("freeze","enabled",true);
             for(var write:pending) write.get(3,TimeUnit.SECONDS);
+            Arrays.sort(gaps);
+            System.out.printf(Locale.ROOT, "%s frame gaps in ms: median %.2f, p95 %.2f, p99 %.2f, max %.2f, over 50 ms %d%n",
+                route,gaps[gaps.length/2]/1e6,gaps[gaps.length*95/100]/1e6,gaps[gaps.length*99/100]/1e6,
+                gaps[gaps.length-1]/1e6,Arrays.stream(gaps).filter(g->g>50_000_000L).count());
             System.out.printf(Locale.ROOT,"PASS %s VP8 %d frames, %.1f fps, %d bytes, %d ms ACK delay, %d keyframes, input acknowledged%n",
                 route,frames,(frames-1)/elapsed,bytes,ackDelayMs,keyframes);
             int seq=frames;
@@ -388,7 +398,7 @@ public class NetworkChecks {
             rejected(()->{try(Link blocked=lane(direct,null,"resume",c.id)){}});
             check(c.send(msg("ping")).getString("route").equals("Local"),"local session changed route");
             checkBrowsing(c);
-            checkVideo(c,"local",60,120,0);
+            checkVideo(c,"local",60,Integer.getInteger("lex.motionFrames",120),0);
             c.send(msg("button","button","left","down",true)); c.send(msg("key","key","Ctrl","down",true));
             String sharedText="https://example.org/a?q=résumé";
             c.send(msg("clipSet","text",sharedText));
@@ -481,7 +491,7 @@ public class NetworkChecks {
         try(Control c=new Control(relay,ticket)){
             check(c.profile.getString("route").equals("Relayed"),"forced relay label");
             checkVideo(c,"relay",30,45,0);
-            checkVideo(c,"relay-motion",60,240,80);
+            checkVideo(c,"relay-motion",60,Integer.getInteger("lex.motionFrames",240),80);
             try(Link abandoned=c.lane("files")) {
                 abandoned.request(msg("put","name","interrupted.bin","size",64,"sha","0".repeat(64)));
                 var waiting=CompletableFuture.supplyAsync(()->{

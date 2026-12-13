@@ -79,6 +79,19 @@ Rates measure elapsed time from the first to the last received picture. Short sa
 
 In a separate compression comparison, 120 synthetic `testsrc2` pictures at 960 × 540 and 60 FPS occupied **953,554 bytes** with Lex VP8 in an IVF file and **2,847,088 bytes** with FFmpeg MJPEG at `-q:v 6`. VP8 used **66.5% fewer bytes** for this sample with slightly lower structural similarity (SSIM 0.988459 vs 0.992056). This compares encoded file sizes for equal frame counts. It excludes network overhead and uses FFmpeg’s JPEG encoder, so actual bandwidth savings over Lex’s adaptive Windows JPEG mode will vary.
 
+### Sustained video
+
+The longer check sent 3,600 moving frames per route at a 60 FPS target. It recorded the 3,599 intervals between completed frame reads on the Java client. The 99th percentile shows how long all but the slowest 1% of intervals took. At 60 FPS, evenly spaced frames arrive about 16.67 ms apart.
+
+| Run and route | Received FPS | Median gap | 95th percentile | 99th percentile | Longest gap | Gaps over 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 · Local | 59.5 | 16.88 ms | 19.77 ms | 21.88 ms | 66.78 ms | 2 |
+| 1 · Forced relay | 59.6 | 16.62 ms | 19.77 ms | 21.73 ms | 35.59 ms | 0 |
+| 2 · Local | 59.4 | 16.82 ms | 20.03 ms | 28.14 ms | 70.16 ms | 3 |
+| 2 · Forced relay | 59.5 | 16.62 ms | 19.80 ms | 20.76 ms | 50.89 ms | 1 |
+
+Both trials used the same isolated LAN and the 0.5.0 streaming code. The first trial extended the sample in a temporary test harness. The second used the `--sustained-video` option on `main`. The local feed was 960 × 540. The relayed feed was 640 × 360 with an 80 ms acknowledgement delay. Each stream acknowledged a mouse command every 60 frames. FFmpeg decoded all 3,600 distinct pictures in each stream. These numbers describe delivery on the test machine. Use **Screen → Display → Stream stats** to check frames displayed on a phone.
+
 ## Version compatibility
 
 The 32 MiB transport suite passed with a 0.5.0 Java client and 0.4.0 host, and with a 0.4.0 Java client and 0.5.0 host. A separate 0.5.0 run without the optional video library exercised the JPEG-only test path. Upgrading both apps enables VP8, session recovery and paged browsing.
@@ -131,6 +144,12 @@ unshare --user --map-root-user --net sh -ec '
     python3 tests/run.py --mib 1024 --video-lib "$LEX_NATIVE_CACHE/liblexvp8.so" \
       --json-jar "$LEX_TEST_CACHE/json.jar" --tls-jar "$LEX_TEST_CACHE/conscrypt.jar"
 '
+```
+
+For [sustained video](#sustained-video), use the test runner on `main`, which includes the additional check after the `v0.5.0` tag. In the isolated command above, change `--mib 1024` to `--mib 32 --sustained-video` and leave the video library and JAR arguments in place. To run normally after building the codec, use the following command.
+
+```sh
+python3 tests/run.py --mib 32 --sustained-video --video-lib "$LEX_NATIVE_CACHE/liblexvp8.so"
 ```
 
 ## Physical device acceptance
